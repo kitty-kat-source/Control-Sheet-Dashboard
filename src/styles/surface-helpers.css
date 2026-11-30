@@ -66,6 +66,31 @@ modus-wc-table modus-wc-badge .modus-wc-badge {
   color: var(--modus-wc-color-base-content-low-contrast);
 }
 
+/* Sync / route empty-error panel — keep Modus empty state readable in the column. */
+.surface-error {
+  display: flex;
+  min-width: 0;
+  justify-content: center;
+  padding: var(--modus-wc-spacing-xl, 1.5rem) var(--modus-wc-spacing-md, 0.75rem);
+}
+
+.page-section {
+  min-width: 0;
+}
+
+.page-header {
+  min-width: 0;
+}
+
+/* Matrix card: keep the table scrollable on narrow viewports without blowing the shell. */
+.matrix-table-scroll {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .surface-link {
     transition: none;

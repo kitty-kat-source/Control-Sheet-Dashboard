@@ -4,6 +4,7 @@ import { motion, useReducedMotion } from 'framer-motion';
 import {
   ModusWcAlert,
   ModusWcButton,
+  ModusWcEmptyState,
   ModusWcToast,
   ModusWcTypography,
 } from '@trimble-oss/moduswebcomponents-react';
@@ -14,6 +15,8 @@ import { takePendingChecklistRun } from './assist/pendingChecklistRun';
 import { initialWorkflowData } from './data/initialData';
 import { duration, easeBrand, fadeUp } from './motion/presets';
 
+// DEV-only offline seed. Production builds must never ship real ITGC rows —
+// `import.meta.env.DEV` is false in prod so this path is dead-code eliminated.
 const isUiPreview =
   import.meta.env.DEV &&
   typeof window !== 'undefined' &&
@@ -424,16 +427,14 @@ export default function App() {
         <SurfaceSkeleton />
       ) : showSyncError ? (
         <div className="surface-error" role="alert">
-          <h2>Control sheet unavailable</h2>
-          <p>{syncError || 'Could not load live controls.'}</p>
-          <ModusWcButton
-            color="primary"
-            variant="filled"
-            size="sm"
-            onButtonClick={() => fetchLiveData(true)}
-          >
-            <span>Retry</span>
-          </ModusWcButton>
+          <ModusWcEmptyState
+            variant="error"
+            illustration="error_404"
+            heading="Control sheet unavailable"
+            subtitle={syncError || 'Could not load live controls. Check your connection and try again.'}
+            actionLabel="Retry sync"
+            onActionClick={() => fetchLiveData(true)}
+          />
         </div>
       ) : (
         <>
@@ -475,11 +476,9 @@ export default function App() {
       <footer className="app-footer">
         <div className="footer-content">
           <div>
-            <strong>Control sheet dashboard</strong> • Real-time completion tracking
-            by ticket verification
-          </div>
-          <div className="footer-links">
-            <span className="footer-muted">Workflow: LqRIsl66FSC8Nj8Q</span>
+            <strong>Control sheet dashboard</strong>
+            {' · '}
+            Ticket verification and control completion tracking
           </div>
         </div>
       </footer>

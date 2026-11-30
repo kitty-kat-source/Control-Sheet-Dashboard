@@ -40,7 +40,13 @@ try {
   );
   pass('health.tidConfigured', healthJson.tidConfigured === true);
 
-  const live = await get('/api/live-data');
+  // When DASHBOARD_API_KEY is set on the server, send it; otherwise same-origin open.
+  const liveHeaders = { Accept: 'application/json' };
+  if (process.env.DASHBOARD_API_KEY) {
+    liveHeaders['X-Dashboard-Key'] = process.env.DASHBOARD_API_KEY;
+  }
+  const liveRes = await fetch(`${base}/api/live-data`, { headers: liveHeaders });
+  const live = { status: liveRes.status, raw: await liveRes.text() };
   pass('GET /api/live-data', live.status === 200);
   let liveJson = {};
   try {

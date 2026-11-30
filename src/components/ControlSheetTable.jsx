@@ -299,7 +299,7 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
           </div>
         </div>
 
-        <div className="min-w-0 overflow-x-auto" hidden={isEmpty}>
+        <div className="matrix-table-scroll" hidden={isEmpty}>
           <ModusWcTable
             caption="Control sheet matrix"
             columns={columns}

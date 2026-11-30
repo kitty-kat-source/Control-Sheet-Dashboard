@@ -7,6 +7,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { initialWorkflowData } from './src/data/initialData.js';
+import { normalizeControlRows } from './src/utils/controlRows.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -56,6 +57,14 @@ const TID_TOKEN_URL =
 const TID_CLIENT_ID = (process.env.TID_CLIENT_ID || '').trim();
 const TID_CLIENT_SECRET = (process.env.TID_CLIENT_SECRET || '').trim();
 const TID_SCOPE = (process.env.TID_SCOPE || '').trim();
+// Optional gate for local Vite APIs (same-origin by default; set to require X-Dashboard-Key).
+const DASHBOARD_API_KEY = (process.env.DASHBOARD_API_KEY || '').trim();
+
+const WORKFLOW_CACHE_PATH = path.resolve(__dirname, 'src/data/workflowData.json');
+const WORKFLOW_EXAMPLE_PATH = path.resolve(
+  __dirname,
+  'src/data/workflowData.example.json'
+);
 
 /** @type {{ accessToken: string, expiresAt: number } | null} */
 let tidTokenCache = null;
@@ -238,58 +247,60 @@ async function getAccessToken(forceRefresh = false) {
   throw err;
 }
 
-function looksLikeControlRow(obj) {
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
-  return (
-    obj['Control ID'] != null ||
-    obj['TICKET NUMBER'] != null ||
-    obj['Control Owner'] != null ||
-    obj.row_number != null ||
-    obj['Application Name'] != null
-  );
-}
-
-function normalizeControlRows(payload) {
-  let rows = payload;
-
-  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-    if (Array.isArray(payload.data)) rows = payload.data;
-    else if (Array.isArray(payload.items)) rows = payload.items;
-    else if (Array.isArray(payload.controls)) rows = payload.controls;
-    else if (Array.isArray(payload.json)) rows = payload.json;
-    else if (Array.isArray(payload.body)) rows = payload.body;
-    else if (Array.isArray(payload.result)) rows = payload.result;
-    else if (payload.json && typeof payload.json === 'object') rows = [payload.json];
-    else if (looksLikeControlRow(payload)) rows = [payload];
-  }
-
-  if (!Array.isArray(rows)) return [];
-
-  return rows
-    .map((entry, idx) => {
-      const row = entry?.json && typeof entry.json === 'object' ? entry.json : entry;
-      if (!row || typeof row !== 'object') return null;
-
-      const cleaned = {};
-      for (const [k, v] of Object.entries(row)) {
-        cleaned[String(k).replace(/\u200b/g, '').trim()] =
-          v != null ? String(v).replace(/\u200b/g, '').trim() : '';
-      }
-      const ticket = cleaned['TICKET NUMBER'] || '';
-      cleaned.id = cleaned.id || `control-${cleaned.row_number || idx}`;
-      cleaned.isCompleted = Boolean(ticket && ticket !== '-' && ticket !== 'N/A');
-      return cleaned;
-    })
-    .filter(Boolean);
-}
-
 function cacheItems(items) {
   try {
-    const fallbackPath = path.resolve(__dirname, 'src/data/workflowData.json');
-    fs.writeFileSync(fallbackPath, JSON.stringify(items, null, 2), 'utf-8');
+    fs.writeFileSync(WORKFLOW_CACHE_PATH, JSON.stringify(items, null, 2), 'utf-8');
   } catch (err) {
     console.warn('[Live Sync] Cache write failed:', err.message);
   }
+}
+
+function readJsonFileIfPresent(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  } catch (err) {
+    console.warn(`[Live Sync] Could not read ${filePath}:`, err.message);
+    return null;
+  }
+}
+
+function ensureWorkflowCacheSeeded() {
+  if (fs.existsSync(WORKFLOW_CACHE_PATH)) return;
+  try {
+    const example = readJsonFileIfPresent(WORKFLOW_EXAMPLE_PATH);
+    const seed =
+      example && normalizeControlRows(example).length
+        ? example
+        : initialWorkflowData;
+    fs.writeFileSync(
+      WORKFLOW_CACHE_PATH,
+      JSON.stringify(seed, null, 2),
+      'utf-8'
+    );
+    console.warn(
+      '[Live Sync] Seeded src/data/workflowData.json from synthetic example (gitignored).'
+    );
+  } catch (err) {
+    console.warn('[Live Sync] Cache seed failed:', err.message);
+  }
+}
+
+function requireDashboardApiKey(req, res) {
+  if (!DASHBOARD_API_KEY) return true;
+  const provided = String(req.headers['x-dashboard-key'] || '').trim();
+  if (provided && provided === DASHBOARD_API_KEY) return true;
+  res.statusCode = 401;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(
+    JSON.stringify({
+      success: false,
+      error: 'Unauthorized',
+      message: 'Missing or invalid X-Dashboard-Key',
+      timestamp: new Date().toISOString(),
+    })
+  );
+  return false;
 }
 
 function buildResult({ live, source, message, items, executionId = null, extra = {} }) {
@@ -401,9 +412,10 @@ async function fetchFromProductionWebhook() {
 }
 
 function loadCachedSnapshot(priorErrors = []) {
-  const fallbackPath = path.resolve(__dirname, 'src/data/workflowData.json');
-  try {
-    const localData = JSON.parse(fs.readFileSync(fallbackPath, 'utf-8'));
+  ensureWorkflowCacheSeeded();
+
+  const localData = readJsonFileIfPresent(WORKFLOW_CACHE_PATH);
+  if (localData) {
     const items = normalizeControlRows(localData);
     if (items.length) {
       return buildResult({
@@ -415,8 +427,21 @@ function loadCachedSnapshot(priorErrors = []) {
         items,
       });
     }
-  } catch (err) {
-    console.warn('[Live Sync] Cached snapshot unreadable:', err.message);
+  }
+
+  const exampleData = readJsonFileIfPresent(WORKFLOW_EXAMPLE_PATH);
+  if (exampleData) {
+    const items = normalizeControlRows(exampleData);
+    if (items.length) {
+      return buildResult({
+        live: false,
+        source: 'example_snapshot',
+        message:
+          'Live and cache unavailable, served synthetic example snapshot' +
+          (priorErrors.length ? `: ${priorErrors.join(' | ')}` : ''),
+        items,
+      });
+    }
   }
 
   const bundled = normalizeControlRows(initialWorkflowData);
@@ -425,7 +450,7 @@ function loadCachedSnapshot(priorErrors = []) {
       live: false,
       source: 'bundled_initial_data',
       message:
-        'Live and cache unavailable, served bundled snapshot' +
+        'Live and cache unavailable, served synthetic bundled snapshot' +
         (priorErrors.length ? `: ${priorErrors.join(' | ')}` : ''),
       items: bundled,
     });
@@ -524,7 +549,13 @@ function n8nLiveApiPlugin() {
 
         if (url.pathname === '/api/live-data') {
           res.setHeader('Content-Type', 'application/json');
-          res.setHeader('Access-Control-Allow-Origin', '*');
+          // Same-origin only — do not advertise cross-origin access to control data.
+          if (req.method === 'OPTIONS') {
+            res.statusCode = 204;
+            res.end();
+            return;
+          }
+          if (!requireDashboardApiKey(req, res)) return;
 
           try {
             const result = await fetchLatestWorkflowData();
@@ -549,14 +580,12 @@ function n8nLiveApiPlugin() {
 
         if (url.pathname === '/api/send-incomplete-mail') {
           res.setHeader('Content-Type', 'application/json');
-          res.setHeader('Access-Control-Allow-Origin', '*');
           if (req.method === 'OPTIONS') {
-            res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-            res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
             res.statusCode = 204;
             res.end();
             return;
           }
+          if (!requireDashboardApiKey(req, res)) return;
           if (req.method !== 'POST') {
             res.statusCode = 405;
             res.end(JSON.stringify({ success: false, error: 'POST required' }));
@@ -613,6 +642,7 @@ function n8nLiveApiPlugin() {
                 : null,
               tidConfigured: Boolean(TID_CLIENT_ID && TID_CLIENT_SECRET),
               staticWebhookAuth: Boolean(WEBHOOK_AUTH_STATIC),
+              dashboardApiKeyRequired: Boolean(DASHBOARD_API_KEY),
               targetUrl: `https://${N8N_HOST}/workflow/${WORKFLOW_ID}`,
               time: new Date().toISOString(),
             })
