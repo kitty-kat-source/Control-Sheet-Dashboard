@@ -39,6 +39,7 @@ import {
   getAssistConfig,
   isGoogleSheetUrl,
   normalizeChecklistOutput,
+  resolvedTargetSheetForQuarter,
 } from './assistConfig';
 import {
   inspectAccessToken,
@@ -198,13 +199,18 @@ export default function AssistPanel({
     }
   }, [loginWithRedirect, useAgentsApi]);
 
+  // Ignore panelClosed that fires while we are programmatically opening the drawer
+  // (Stencil can emit closed on first paint / targetElement attach and instantly shut it).
+  const ignorePanelClosedRef = useRef(false);
+
   // Resolve the shell elements before paint so the panel never renders in the wrong place.
+  // Re-resolve when opening in case the shell wasn't ready on the first mount.
   useLayoutEffect(() => {
     setDock({
       host: document.querySelector(PANEL_HOST_SELECTOR),
       target: document.getElementById(PUSH_TARGET_ID),
     });
-  }, []);
+  }, [open]);
 
   // The utility panel leaves its push class on <main> when it unmounts (route change).
   useEffect(() => {
@@ -228,6 +234,10 @@ export default function AssistPanel({
   const wasOpenRef = useRef(false);
   useEffect(() => {
     if (open) {
+      ignorePanelClosedRef.current = true;
+      window.setTimeout(() => {
+        ignorePanelClosedRef.current = false;
+      }, 400);
       setEverOpened(true);
       unauthorizedReloadsRef.current = 0;
       returnFocusRef.current = document.activeElement;
@@ -242,12 +252,29 @@ export default function AssistPanel({
 
   // Move focus into the panel once it opens. preventScroll: the closed panel sits off-canvas.
   const handlePanelOpened = useCallback(() => {
+    ignorePanelClosedRef.current = false;
     window.setTimeout(() => {
       const closeHost = panelRef.current?.querySelector?.('[data-assist-close]');
       const control = closeHost?.querySelector?.('button') || closeHost;
       control?.focus?.({ preventScroll: true });
     }, 0);
   }, []);
+
+  const handlePanelClosed = useCallback(() => {
+    // Stencil can emit panelClosed while we are opening (first paint / target attach).
+    // Keep the drawer open for that grace window; real dismissals clear the flag first.
+    if (ignorePanelClosedRef.current) {
+      if (panelRef.current) {
+        try {
+          panelRef.current.expanded = true;
+        } catch {
+          /* host may not expose expanded yet */
+        }
+      }
+      return;
+    }
+    onClose?.();
+  }, [onClose]);
 
   const environment = assist.environment;
   const chatOrigin = useMemo(
@@ -826,7 +853,10 @@ export default function AssistPanel({
     ? driveLinkForQuarter(control, quarter)
     : '';
   const checklistName = control ? checklistLabel(control) : '';
-  const knownSheet = control?.['TARGET SHEET'] || control?.['Target Sheet'] || '';
+  const knownSheet = control
+    ? resolvedTargetSheetForQuarter(control, quarter)
+    : '';
+  const controlOwner = String(control?.['Control Owner'] || '').trim();
   const canRunChecklist = Boolean(
     control &&
       checklistName &&
@@ -835,15 +865,13 @@ export default function AssistPanel({
       (useAgentsApi || iframeReady)
   );
 
-  if (!dock.host) return null;
-
   const reauthLabel = useAgentsApi ? 'Reauthorize' : 'Sign in';
   const reauthAriaLabel = useAgentsApi
     ? 'Reauthorize for agent scopes'
     : 'Sign in to Assist';
   const subtitle = useAgentsApi
-    ? 'Calls the Agents API with your dashboard login user token (not the app client-credentials token). Opens the quarter Drive folder, uses the single Google Sheet inside as the target, and runs your Agent Studio checklist skill.'
-    : 'Passes your dashboard Trimble ID access token into Assist. Opens the quarter Drive folder, uses the single Google Sheet inside as the target, and runs your Agent Studio checklist skill.';
+    ? `Calls the Agents API with your dashboard login user token. Opens only this control owner's ${quarter} Drive folder (not a shared/common drive), uses the single Google Sheet inside as the target, and runs your Agent Studio checklist skill.`
+    : `Passes your dashboard Trimble ID access token into Assist. Opens only this control owner's ${quarter} Drive folder (not a shared/common drive), uses the single Google Sheet inside as the target, and runs your Agent Studio checklist skill.`;
   const reauthMessage = useAgentsApi
     ? 'This flow needs your login user Trimble ID token with the agents scope. Sign out and in again, or use Reauthorize above. The n8n app client-credentials token is not used here.'
     : "Assist needs a dashboard Trimble ID token with the models and skills scopes. The Sign in button inside the chat iframe usually can't open a Trimble ID popup in this browser, so use Sign in above instead.";
@@ -866,7 +894,7 @@ export default function AssistPanel({
       customClass="assist-utility-panel"
       aria-label="Run checklist with Trimble agent"
       onPanelOpened={handlePanelOpened}
-      onPanelClosed={() => onClose?.()}
+      onPanelClosed={handlePanelClosed}
     >
       <div
         slot="header"
@@ -887,7 +915,10 @@ export default function AssistPanel({
           shape="square"
           size="sm"
           aria-label="Close run checklist panel"
-          onButtonClick={() => onClose?.()}
+          onButtonClick={() => {
+            ignorePanelClosedRef.current = false;
+            onClose?.();
+          }}
         >
           <ModusWcIcon name="x" version="2.0" size="xs" decorative />
         </ModusWcButton>
@@ -1002,6 +1033,14 @@ export default function AssistPanel({
                   label={control?.['Control ID'] || '—'}
                 />
               </ContextRow>
+              <ContextRow label="Owner">
+                <ModusWcTypography
+                  hierarchy="p"
+                  size="sm"
+                  customClass="!m-0"
+                  label={controlOwner || '—'}
+                />
+              </ContextRow>
               <ContextRow label="Checklist">
                 {checklistName ? (
                   <ModusWcTypography
@@ -1016,15 +1055,18 @@ export default function AssistPanel({
                   </ModusWcBadge>
                 )}
               </ContextRow>
-              <ContextRow label={`${quarter} folder`}>
+              <ContextRow
+                label={`${quarter} folder${controlOwner ? ` · ${controlOwner}` : ''}`}
+              >
                 {drivePreview ? (
                   <a
                     className="surface-link"
                     href={drivePreview}
                     target="_blank"
                     rel="noopener noreferrer"
+                    title={drivePreview}
                   >
-                    Open Drive
+                    Open owner Drive
                   </a>
                 ) : (
                   <ModusWcBadge color="warning" size="sm">
@@ -1032,7 +1074,7 @@ export default function AssistPanel({
                   </ModusWcBadge>
                 )}
               </ContextRow>
-              <ContextRow label="Target sheet">
+              <ContextRow label={`Target sheet (${quarter})`}>
                 {isGoogleSheetUrl(knownSheet) ? (
                   <a
                     className="surface-link"
@@ -1047,7 +1089,7 @@ export default function AssistPanel({
                     hierarchy="p"
                     size="sm"
                     customClass="surface-muted !m-0"
-                    label="Resolved from the Drive folder (single Google Sheet)"
+                    label={`Resolved from ${controlOwner || 'owner'} ${quarter} Drive folder only`}
                   />
                 )}
               </ContextRow>
@@ -1091,6 +1133,11 @@ export default function AssistPanel({
     </ModusWcUtilityPanel>
   );
 
+  // Prefer docking beside <main>; if the shell host isn't ready yet, still render
+  // in place so Run Checklist never looks like a no-op.
+  if (!dock.host) {
+    return open ? panel : null;
+  }
   return createPortal(panel, dock.host);
 }
 

@@ -53,10 +53,12 @@ function readinessFor(item, quarter) {
   const output = checklistOutputStatus(item);
   const hasChecklist = hasChecklistSheet(item);
   const hasDrive = Boolean(driveLinkForQuarter(item, quarter));
+  const canRun = Boolean(hasChecklist && hasDrive);
   if (output === 'success' || output === 'failed') {
-    return { key: 'done', output, hasChecklist, hasDrive, canRun: false };
+    // Still allow Run again — a prior result must not dead-end the button.
+    return { key: 'done', output, hasChecklist, hasDrive, canRun };
   }
-  if (hasChecklist && hasDrive) {
+  if (canRun) {
     return { key: 'ready', output: null, hasChecklist, hasDrive, canRun: true };
   }
   return { key: 'blocked', output: null, hasChecklist, hasDrive, canRun: false };
@@ -203,7 +205,9 @@ export default function ChecklistView({
     if (!focusControl) return;
     setAuditControl(focusControl);
     setAssistOpen(true);
-    onFocusControlHandled?.();
+    // Clear after open so a re-click of the same control can focus again.
+    const t = window.setTimeout(() => onFocusControlHandled?.(), 0);
+    return () => window.clearTimeout(t);
   }, [focusControl, onFocusControlHandled]);
 
   const hasFilters = filter !== 'all' || search.trim() !== '';

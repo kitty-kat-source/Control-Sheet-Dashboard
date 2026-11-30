@@ -11,8 +11,13 @@ import HeroProgress from './components/HeroProgress';
 import DetailModal from './components/DetailModal';
 import SurfaceSkeleton from './components/SurfaceSkeleton';
 import { takePendingChecklistRun } from './assist/pendingChecklistRun';
+import { applyDriveFolderMap } from './data/applyDriveFolderMap';
+import driveFoldersByControlId from './data/driveFoldersByControlId.json';
 import { initialWorkflowData } from './data/initialData';
 import { duration, easeBrand, fadeUp } from './motion/presets';
+
+const withCorrectDriveLinks = (rows) =>
+  applyDriveFolderMap(rows, driveFoldersByControlId);
 
 const isUiPreview =
   import.meta.env.DEV &&
@@ -37,7 +42,7 @@ export default function App() {
   // Empty until the n8n production webhook responds (no executions-API bootstrap).
   // DEV ?uiPreview=1 seeds sample rows so UI surfaces can be reviewed offline.
   const [items, setItems] = useState(() =>
-    isUiPreview ? initialWorkflowData : []
+    isUiPreview ? withCorrectDriveLinks(initialWorkflowData) : []
   );
   const [selectedControl, setSelectedControl] = useState(null);
   const [checklistFocusControl, setChecklistFocusControl] = useState(null);
@@ -55,18 +60,6 @@ export default function App() {
     itemsLengthRef.current = items.length;
   }, [items.length]);
 
-  const handleRunChecklist = useCallback(
-    (control) => {
-      setChecklistFocusControl(control);
-      navigate({ pathname: '/checklist', search: window.location.search });
-    },
-    [navigate]
-  );
-
-  const handleChecklistFocusHandled = useCallback(() => {
-    setChecklistFocusControl(null);
-  }, []);
-
   const showToast = useCallback((message, type = 'info') => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, message, type }]);
@@ -75,9 +68,30 @@ export default function App() {
     }, 3500);
   }, []);
 
+  const handleRunChecklist = useCallback(
+    (control) => {
+      if (!control) return;
+      setChecklistFocusControl(control);
+      navigate({ pathname: '/checklist', search: window.location.search });
+      showToast(
+        `Opening checklist for ${control['Control ID'] || 'control'}…`,
+        'info'
+      );
+    },
+    [navigate, showToast]
+  );
+
+  const handleChecklistFocusHandled = useCallback(() => {
+    setChecklistFocusControl(null);
+  }, []);
+
   const handleChecklistResult = useCallback(
-    ({ controlId, status, targetSheetUrl, summary }) => {
+    ({ controlId, status, targetSheetUrl, summary, quarter }) => {
       if (!controlId || !status) return;
+      const q = String(quarter || '')
+        .trim()
+        .toUpperCase()
+        .replace(/^([1-4])$/, 'Q$1');
       setItems((prev) =>
         prev.map((row) => {
           const id = row.id || row['Control ID'];
@@ -87,8 +101,20 @@ export default function App() {
             OUTPUT: status,
             ...(targetSheetUrl
               ? {
+                  ...(q
+                    ? {
+                        [`TARGET SHEET ${q}`]: targetSheetUrl,
+                        [`Target Sheet ${q}`]: targetSheetUrl,
+                      }
+                    : {}),
                   'TARGET SHEET': targetSheetUrl,
                   'Target Sheet': targetSheetUrl,
+                  ...(q
+                    ? {
+                        'TARGET SHEET QUARTER': q,
+                        'Target Sheet Quarter': q,
+                      }
+                    : {}),
                 }
               : {}),
           };
@@ -119,26 +145,40 @@ export default function App() {
         const json = await res.json().catch(() => null);
 
         if (res.ok && json?.data?.length > 0) {
-          // Keep local Assist results (OUTPUT / resolved TARGET SHEET) across webhook refreshes.
+          // Keep local Assist results (OUTPUT / per-quarter TARGET SHEET) across webhook refreshes.
           setItems((prev) => {
             const priorById = new Map(
               prev.map((row) => [row.id || row['Control ID'], row])
             );
-            return json.data.map((row) => {
+            // Re-map Drive Link Qn from Control ID so webhook/sheet typos
+            // (e.g. Snowflake → Commercetools) never reach the UI/checklist.
+            return withCorrectDriveLinks(json.data).map((row) => {
               const prior = priorById.get(row.id || row['Control ID']);
               if (!prior) return row;
-              return {
-                ...row,
-                ...(prior.OUTPUT ? { OUTPUT: prior.OUTPUT } : {}),
-                ...(prior['TARGET SHEET'] || prior['Target Sheet']
-                  ? {
-                      'TARGET SHEET':
-                        prior['TARGET SHEET'] || prior['Target Sheet'],
-                      'Target Sheet':
-                        prior['TARGET SHEET'] || prior['Target Sheet'],
-                    }
-                  : {}),
-              };
+              const retained = {};
+              if (prior.OUTPUT) retained.OUTPUT = prior.OUTPUT;
+              for (const q of ['Q1', 'Q2', 'Q3', 'Q4']) {
+                const sheet =
+                  prior[`TARGET SHEET ${q}`] || prior[`Target Sheet ${q}`];
+                if (sheet) {
+                  retained[`TARGET SHEET ${q}`] = sheet;
+                  retained[`Target Sheet ${q}`] = sheet;
+                }
+              }
+              const generic =
+                prior['TARGET SHEET'] || prior['Target Sheet'];
+              const taggedQuarter =
+                prior['TARGET SHEET QUARTER'] ||
+                prior['Target Sheet Quarter'];
+              if (generic) {
+                retained['TARGET SHEET'] = generic;
+                retained['Target Sheet'] = generic;
+              }
+              if (taggedQuarter) {
+                retained['TARGET SHEET QUARTER'] = taggedQuarter;
+                retained['Target Sheet Quarter'] = taggedQuarter;
+              }
+              return { ...row, ...retained };
             });
           });
           setSyncState('ready');

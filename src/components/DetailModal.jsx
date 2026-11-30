@@ -160,7 +160,12 @@ export default function DetailModal({ control, onClose }) {
               />
               <ul className="surface-list grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {QUARTERS.map((q) => {
-                  const link = control[`Drive Link ${q}`];
+                  const link =
+                    control[`Drive Link ${q}`] ||
+                    control[`OneDrive Link ${q}`] ||
+                    control[`Evidence Folder ${q}`] ||
+                    '';
+                  const owner = control['Control Owner'] || 'owner';
                   return (
                     <li key={q} className="min-w-0">
                       {link ? (
@@ -169,7 +174,8 @@ export default function DetailModal({ control, onClose }) {
                           target="_blank"
                           rel="noopener noreferrer"
                           className="surface-link"
-                          aria-label={`Open ${q} evidence folder (opens in a new tab)`}
+                          aria-label={`Open ${owner} ${q} evidence folder (opens in a new tab)`}
+                          title={`${owner} · ${q}`}
                         >
                           <span>{q}</span>
                           <ModusWcIcon name="arrow-square-out" version="2.0" size="xs" decorative />

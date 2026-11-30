@@ -7,9 +7,28 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { initialWorkflowData } from './src/data/initialData.js';
+import driveFoldersByControlId from './src/data/driveFoldersByControlId.json';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+function applyDriveFolderMap(rows) {
+  if (!Array.isArray(rows)) return rows;
+  return rows.map((row) => {
+    if (!row || typeof row !== 'object') return row;
+    const controlId = String(row['Control ID'] || '')
+      .replace(/\u200b/g, '')
+      .trim();
+    const folders = driveFoldersByControlId[controlId];
+    if (!folders) return row;
+    const next = { ...row };
+    for (const q of ['Q1', 'Q2', 'Q3', 'Q4']) {
+      const url = String(folders[q] || '').trim();
+      if (url) next[`Drive Link ${q}`] = url;
+    }
+    return next;
+  });
+}
 
 // Load local secrets from `.env`
 function loadDotEnv() {
@@ -265,7 +284,7 @@ function normalizeControlRows(payload) {
 
   if (!Array.isArray(rows)) return [];
 
-  return rows
+  const cleanedRows = rows
     .map((entry, idx) => {
       const row = entry?.json && typeof entry.json === 'object' ? entry.json : entry;
       if (!row || typeof row !== 'object') return null;
@@ -275,12 +294,41 @@ function normalizeControlRows(payload) {
         cleaned[String(k).replace(/\u200b/g, '').trim()] =
           v != null ? String(v).replace(/\u200b/g, '').trim() : '';
       }
+
+      // Normalize per-quarter evidence folder aliases onto Drive Link Qn so
+      // Run Checklist never falls through to a shared/common drive column.
+      for (const q of ['Q1', 'Q2', 'Q3', 'Q4']) {
+        const canonical = `Drive Link ${q}`;
+        if (cleaned[canonical]) continue;
+        const aliases = [
+          `DRIVE LINK ${q}`,
+          `DriveLink ${q}`,
+          `Drive link ${q}`,
+          `OneDrive Link ${q}`,
+          `ONEDRIVE LINK ${q}`,
+          `OneDrive ${q}`,
+          `Evidence Folder ${q}`,
+          `Evidence folder ${q}`,
+          `Evidence ${q}`,
+        ];
+        for (const alias of aliases) {
+          if (cleaned[alias]) {
+            cleaned[canonical] = cleaned[alias];
+            break;
+          }
+        }
+      }
+
       const ticket = cleaned['TICKET NUMBER'] || '';
       cleaned.id = cleaned.id || `control-${cleaned.row_number || idx}`;
       cleaned.isCompleted = Boolean(ticket && ticket !== '-' && ticket !== 'N/A');
       return cleaned;
     })
     .filter(Boolean);
+
+  // Force Control ID → real Drive quarter folders (fixes sheet rows that
+  // reused another app's links, e.g. Snowflake → Commercetools).
+  return applyDriveFolderMap(cleanedRows);
 }
 
 function cacheItems(items) {

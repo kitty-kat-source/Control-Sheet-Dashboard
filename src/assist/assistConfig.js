@@ -37,12 +37,33 @@ export function currentCalendarQuarter(date = new Date()) {
   return `Q${q}`;
 }
 
-export function driveLinkForQuarter(control, quarter) {
-  if (!control || !quarter) return '';
-  const key = `Drive Link ${quarter}`;
-  return String(control[key] || '')
+export function normalizeQuarter(quarter) {
+  const raw = String(quarter || '')
     .replace(/\u200b/g, '')
-    .trim();
+    .trim()
+    .toUpperCase();
+  if (/^Q[1-4]$/.test(raw)) return raw;
+  const match = raw.match(/([1-4])/);
+  return match ? `Q${match[1]}` : '';
+}
+
+/**
+ * Per-control, per-quarter evidence folder from the control sheet.
+ * Never falls back to another quarter or a shared/common drive.
+ */
+export function driveLinkForQuarter(control, quarter) {
+  const q = normalizeQuarter(quarter);
+  if (!control || !q) return '';
+  return firstField(control, [
+    `Drive Link ${q}`,
+    `DRIVE LINK ${q}`,
+    `DriveLink ${q}`,
+    `Drive link ${q}`,
+    `OneDrive Link ${q}`,
+    `ONEDRIVE LINK ${q}`,
+    `Evidence Folder ${q}`,
+    `Evidence folder ${q}`,
+  ]);
 }
 
 /**
@@ -78,19 +99,52 @@ function firstField(control, keys) {
 }
 
 /**
- * Target evidence sheet/folder for the selected quarter.
- * Prefers an explicit TARGET SHEET column; falls back to Drive Link Qn.
+ * Resolved Google Sheet URL for the selected quarter only.
+ * Does not return a bare TARGET SHEET from another quarter — that was
+ * collapsing every control/quarter onto one shared sheet.
  */
-export function targetSheetForQuarter(control, quarter) {
-  const explicit = firstField(control, [
+export function resolvedTargetSheetForQuarter(control, quarter) {
+  const q = normalizeQuarter(quarter);
+  if (!control || !q) return '';
+
+  const quarterSpecific = firstField(control, [
+    `TARGET SHEET ${q}`,
+    `Target Sheet ${q}`,
+    `Target sheet ${q}`,
+  ]);
+  if (quarterSpecific && isGoogleSheetUrl(quarterSpecific)) {
+    return quarterSpecific;
+  }
+
+  const taggedQuarter = normalizeQuarter(
+    firstField(control, ['TARGET SHEET QUARTER', 'Target Sheet Quarter'])
+  );
+  const generic = firstField(control, [
     'TARGET SHEET',
     'Target Sheet',
     'Target sheet',
-    `TARGET SHEET ${quarter || ''}`.trim(),
-    `Target Sheet ${quarter || ''}`.trim(),
   ]);
-  if (explicit) return explicit;
-  return driveLinkForQuarter(control, quarter);
+  if (
+    taggedQuarter === q &&
+    generic &&
+    isGoogleSheetUrl(generic)
+  ) {
+    return generic;
+  }
+
+  return '';
+}
+
+/**
+ * UI target for the selected quarter: resolved sheet for that quarter if
+ * known, otherwise this control's Drive Link Qn folder (never another
+ * owner's or another quarter's folder).
+ */
+export function targetSheetForQuarter(control, quarter) {
+  return (
+    resolvedTargetSheetForQuarter(control, quarter) ||
+    driveLinkForQuarter(control, quarter)
+  );
 }
 
 /**
@@ -156,17 +210,21 @@ export function isGoogleSheetUrl(value) {
 /**
  * Prompt + runContext facts the Agent Studio checklist skill should use.
  *
- * Drive Link Qn is a folder that contains exactly one Google Sheet — that
- * sheet is the target URL for validation.
+ * Drive Link Qn for THIS control + selected quarter is the only evidence
+ * folder allowed. Do not use a shared/common/OneDrive default folder.
  */
 export function buildAuditPayload(control, quarter) {
+  const q = normalizeQuarter(quarter) || currentCalendarQuarter();
   const checklist = checklistLabel(control);
-  const driveFolderUrl = driveLinkForQuarter(control, quarter);
-  const knownTargetSheet = targetSheetForQuarter(control, quarter);
+  const driveFolderUrl = driveLinkForQuarter(control, q);
+  const knownTargetSheet = resolvedTargetSheetForQuarter(control, q);
   const controlId = String(control?.['Control ID'] || '')
     .replace(/\u200b/g, '')
     .trim();
   const application = String(control?.['Application Name'] || '')
+    .replace(/\u200b/g, '')
+    .trim();
+  const controlOwner = String(control?.['Control Owner'] || '')
     .replace(/\u200b/g, '')
     .trim();
 
@@ -174,45 +232,34 @@ export function buildAuditPayload(control, quarter) {
     { description: 'product', value: 'Control Sheet Dashboard' },
     { description: 'controlId', value: controlId },
     { description: 'applicationName', value: application },
+    { description: 'controlOwner', value: controlOwner },
     { description: 'checklistName', value: checklist },
-    { description: 'auditQuarter', value: quarter },
+    { description: 'auditQuarter', value: q },
     { description: 'driveFolderUrl', value: driveFolderUrl },
     {
       description: 'knownTargetSheetUrl',
-      value: isGoogleSheetUrl(knownTargetSheet) ? knownTargetSheet : '',
-    },
-    {
-      description: 'driveLinkQ1',
-      value: driveLinkForQuarter(control, 'Q1'),
-    },
-    {
-      description: 'driveLinkQ2',
-      value: driveLinkForQuarter(control, 'Q2'),
-    },
-    {
-      description: 'driveLinkQ3',
-      value: driveLinkForQuarter(control, 'Q3'),
-    },
-    {
-      description: 'driveLinkQ4',
-      value: driveLinkForQuarter(control, 'Q4'),
+      value: knownTargetSheet,
     },
   ].filter((entry) => entry.value);
 
   const message = [
     `Run the checklist validation skill for control ${controlId || '(unknown)'}.`,
     `Application: ${application || '—'}.`,
+    `Control owner: ${controlOwner || '—'}.`,
     `Checklist name / URL from the control sheet CHECKLIST column: ${checklist || '—'}.`,
-    `Audit quarter: ${quarter}.`,
-    `Quarter Drive folder URL (open this folder): ${driveFolderUrl || '—'}.`,
-    'Inside that Drive folder there is exactly ONE Google Sheet. Open that Google Sheets URL and use it as the TARGET sheet for validation.',
-    isGoogleSheetUrl(knownTargetSheet)
-      ? `If already known, prefer this target sheet URL: ${knownTargetSheet}.`
+    `Audit quarter: ${q}.`,
+    `ONLY open this control's ${q} Drive folder URL: ${driveFolderUrl || '—'}.`,
+    `This folder belongs to ${controlOwner || 'this control owner'} for ${q} only.`,
+    'Do NOT open any other Drive / OneDrive / SharePoint folder, shared library, default skill folder, or another owner or quarter link.',
+    'Do NOT reuse a previously resolved target sheet from a different control or quarter.',
+    'Inside that exact Drive folder there is exactly ONE Google Sheet. Open that Google Sheets URL and use it as the TARGET sheet for validation.',
+    knownTargetSheet
+      ? `If this URL is still the sheet inside the folder above, you may use it: ${knownTargetSheet}.`
       : 'Do not treat the Drive folder URL itself as the target sheet — resolve the single spreadsheet file inside it first.',
     'Resolve the CHECKLIST Google Sheet from the CHECKLIST name/URL, validate every checkpoint against the target Google Sheet, and write PASSED/FAILED on each checklist checkpoint.',
     'When finished, call the host tool report_checklist_result exactly once with:',
     '- status: "success" if every checkpoint PASSED, or "failed" if any checkpoint FAILED (also accept false as failed)',
-    '- targetSheetUrl: the Google Sheets URL you used as the target',
+    '- targetSheetUrl: the Google Sheets URL you used as the target (from this control\'s quarter folder only)',
     '- summary: brief pass/fail counts',
     'Also end your reply with a single line: CHECKLIST_OUTPUT: success   OR   CHECKLIST_OUTPUT: failed',
   ].join('\n');
@@ -222,8 +269,10 @@ export function buildAuditPayload(control, quarter) {
     message,
     checklist,
     driveFolderUrl,
-    targetSheet: knownTargetSheet,
+    targetSheet: knownTargetSheet || driveFolderUrl,
     controlId,
+    controlOwner,
+    quarter: q,
   };
 }
 
@@ -231,7 +280,7 @@ export function buildAuditPayload(control, quarter) {
 export const REPORT_CHECKLIST_RESULT_TOOL = {
   name: 'report_checklist_result',
   description:
-    'Report the overall checklist result to the Control Sheet Dashboard. Call exactly once after all checkpoints are evaluated. status must be success or failed; include the Google Sheets target URL found in the Drive folder.',
+    'Report the overall checklist result to the Control Sheet Dashboard. Call exactly once after all checkpoints are evaluated. status must be success or failed; include the Google Sheets target URL found inside THIS control owner\'s selected-quarter Drive folder only (never a shared/common drive).',
   parameters: {
     type: 'object',
     properties: {
@@ -242,7 +291,7 @@ export const REPORT_CHECKLIST_RESULT_TOOL = {
       targetSheetUrl: {
         type: 'string',
         description:
-          'Google Sheets URL of the single spreadsheet found inside the quarter Drive folder',
+          'Google Sheets URL of the single spreadsheet found inside this control\'s selected-quarter Drive folder',
       },
       summary: {
         type: 'string',
