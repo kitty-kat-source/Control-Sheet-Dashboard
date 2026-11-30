@@ -4,6 +4,7 @@ import { motion, useReducedMotion } from 'framer-motion';
 import {
   ModusWcAlert,
   ModusWcButton,
+  ModusWcEmptyState,
   ModusWcToast,
   ModusWcTypography,
 } from '@trimble-oss/moduswebcomponents-react';
@@ -11,14 +12,12 @@ import HeroProgress from './components/HeroProgress';
 import DetailModal from './components/DetailModal';
 import SurfaceSkeleton from './components/SurfaceSkeleton';
 import { takePendingChecklistRun } from './assist/pendingChecklistRun';
-import { applyDriveFolderMap } from './data/applyDriveFolderMap';
-import driveFoldersByControlId from './data/driveFoldersByControlId.json';
 import { initialWorkflowData } from './data/initialData';
 import { duration, easeBrand, fadeUp } from './motion/presets';
 
-const withCorrectDriveLinks = (rows) =>
-  applyDriveFolderMap(rows, driveFoldersByControlId);
-
+// DEV-only offline seed. Production builds must never ship real ITGC rows —
+// `import.meta.env.DEV` is false in prod so this path is dead-code eliminated.
+// Live Drive Link remapping runs only in the Vite `/api/live-data` middleware.
 const isUiPreview =
   import.meta.env.DEV &&
   typeof window !== 'undefined' &&
@@ -42,7 +41,7 @@ export default function App() {
   // Empty until the n8n production webhook responds (no executions-API bootstrap).
   // DEV ?uiPreview=1 seeds sample rows so UI surfaces can be reviewed offline.
   const [items, setItems] = useState(() =>
-    isUiPreview ? withCorrectDriveLinks(initialWorkflowData) : []
+    isUiPreview ? initialWorkflowData : []
   );
   const [selectedControl, setSelectedControl] = useState(null);
   const [checklistFocusControl, setChecklistFocusControl] = useState(null);
@@ -150,9 +149,8 @@ export default function App() {
             const priorById = new Map(
               prev.map((row) => [row.id || row['Control ID'], row])
             );
-            // Re-map Drive Link Qn from Control ID so webhook/sheet typos
-            // (e.g. Snowflake → Commercetools) never reach the UI/checklist.
-            return withCorrectDriveLinks(json.data).map((row) => {
+            // Drive Link Qn remapping is applied in `/api/live-data` (server-only).
+            return json.data.map((row) => {
               const prior = priorById.get(row.id || row['Control ID']);
               if (!prior) return row;
               const retained = {};
@@ -464,16 +462,14 @@ export default function App() {
         <SurfaceSkeleton />
       ) : showSyncError ? (
         <div className="surface-error" role="alert">
-          <h2>Control sheet unavailable</h2>
-          <p>{syncError || 'Could not load live controls.'}</p>
-          <ModusWcButton
-            color="primary"
-            variant="filled"
-            size="sm"
-            onButtonClick={() => fetchLiveData(true)}
-          >
-            <span>Retry</span>
-          </ModusWcButton>
+          <ModusWcEmptyState
+            variant="error"
+            illustration="error_404"
+            heading="Control sheet unavailable"
+            subtitle={syncError || 'Could not load live controls. Check your connection and try again.'}
+            actionLabel="Retry sync"
+            onActionClick={() => fetchLiveData(true)}
+          />
         </div>
       ) : (
         <>
@@ -515,11 +511,9 @@ export default function App() {
       <footer className="app-footer">
         <div className="footer-content">
           <div>
-            <strong>Control sheet dashboard</strong> • Real-time completion tracking
-            by ticket verification
-          </div>
-          <div className="footer-links">
-            <span className="footer-muted">Workflow: LqRIsl66FSC8Nj8Q</span>
+            <strong>Control sheet dashboard</strong>
+            {' · '}
+            Ticket verification and control completion tracking
           </div>
         </div>
       </footer>

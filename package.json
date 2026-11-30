@@ -5,9 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/check-bundle-secrets.mjs",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "test": "node --test tests/**/*.test.mjs",
+    "preview": "vite preview",
+    "smoke": "node scripts/smoke-verify.mjs"
   },
   "dependencies": {
     "@trimble-agentic-external-npm-local/agentic-platform-sdk-iframe-typescript": "2.0.1",
