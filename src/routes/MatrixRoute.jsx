@@ -3,7 +3,8 @@ import { ModusWcTypography } from '@trimble-oss/moduswebcomponents-react';
 import ControlSheetTable from '../components/ControlSheetTable';
 
 export default function MatrixRoute() {
-  const { items, onSelectControl, showToast } = useOutletContext();
+  const { items, onSelectControl, onRunChecklist, showToast } =
+    useOutletContext();
   return (
     <div className="page-section flex min-w-0 flex-col gap-4">
       <header className="page-header flex min-w-0 flex-col gap-1">
@@ -23,6 +24,7 @@ export default function MatrixRoute() {
       <ControlSheetTable
         items={items}
         onSelectControl={onSelectControl}
+        onRunChecklist={onRunChecklist}
         showToast={showToast}
       />
     </div>

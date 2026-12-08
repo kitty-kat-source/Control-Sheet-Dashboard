@@ -8,6 +8,7 @@ import {
   ModusWcTypography,
 } from '@trimble-oss/moduswebcomponents-react';
 import { getDialog, showDialogWhenReady, useDialogClose } from '../utils/modalDialog';
+import { hasChecklistSheet } from '../assist/assistConfig';
 import StatusChip from './StatusChip';
 import '../styles/surface-helpers.css';
 
@@ -38,7 +39,7 @@ function FactTile({ label, value, icon }) {
   );
 }
 
-export default function DetailModal({ control, onClose }) {
+export default function DetailModal({ control, onClose, onRunChecklist }) {
   const returnFocusRef = useRef(null);
 
   // Open from the prop (App owns `selectedControl`); the native <dialog> closes itself on Escape.
@@ -68,6 +69,9 @@ export default function DetailModal({ control, onClose }) {
 
   const auditIssue = control?.['Audit Issue from FY 25'];
   const hasAudit = Boolean(auditIssue) && auditIssue !== 'N/A';
+  const canRunAssist = Boolean(
+    control?.isCompleted && hasChecklistSheet(control)
+  );
   const kicker = [control?.['Application Name'], control?.['Sub-Process']]
     .filter(Boolean)
     .join(' · ');
@@ -196,6 +200,21 @@ export default function DetailModal({ control, onClose }) {
         <ModusWcButton color="tertiary" variant="outlined" size="sm" onButtonClick={closeDialog}>
           Close
         </ModusWcButton>
+        {canRunAssist ? (
+          <ModusWcButton
+            color="primary"
+            variant="filled"
+            size="sm"
+            aria-label={`Run Assist checklist for ${control?.['Control ID'] || 'control'}`}
+            onButtonClick={() => {
+              closeDialog();
+              onRunChecklist?.(control);
+            }}
+          >
+            <ModusWcIcon name="clipboard-check" version="2.0" size="xs" decorative />
+            <span>Run checklist</span>
+          </ModusWcButton>
+        ) : null}
       </div>
     </ModusWcModal>
   );
