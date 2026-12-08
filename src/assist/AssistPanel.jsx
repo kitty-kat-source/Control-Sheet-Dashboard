@@ -9,9 +9,7 @@ import React, {
 import { createPortal } from 'react-dom';
 import {
   ModusWcAlert,
-  ModusWcBadge,
   ModusWcButton,
-  ModusWcCard,
   ModusWcEmptyState,
   ModusWcIcon,
   ModusWcSelect,
@@ -31,6 +29,7 @@ import {
 } from '@trimble-agentic-external-npm-local/agentic-platform-sdk-iframe-typescript';
 import { readInputString } from '../utils/modusFormEvents';
 import {
+  AGENT_RUNTIME_OPTIONS,
   REPORT_CHECKLIST_RESULT_TOOL,
   buildAuditPayload,
   checklistLabel,
@@ -39,7 +38,6 @@ import {
   getAssistConfig,
   isGoogleSheetUrl,
   normalizeChecklistOutput,
-  resolvedTargetSheetForQuarter,
 } from './assistConfig';
 import {
   inspectAccessToken,
@@ -56,13 +54,6 @@ import '../styles/assist-panel.css';
 const PUSH_TARGET_ID = 'main-content';
 const PANEL_HOST_SELECTOR = '.app-body-row';
 const PUSHED_CLASS = 'modus-wc-utility-panel-pushed';
-
-const QUARTER_OPTIONS = [
-  { label: 'Q1', value: 'Q1' },
-  { label: 'Q2', value: 'Q2' },
-  { label: 'Q3', value: 'Q3' },
-  { label: 'Q4', value: 'Q4' },
-];
 
 function resolveTheme() {
   try {
@@ -109,12 +100,10 @@ function missingScopesForRuntime(runtime, claims) {
 const ASSIST_IFRAME_SANDBOX = `${CHAT_UI_IFRAME_SANDBOX_ATTRIBUTES} allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation`;
 
 /**
- * Side panel that embeds Trimble Assist via the iframe SDK
- * (avoids agentic-chat-react's broken require("react") bundle).
+ * Side panel for checklist runs via Agents API or Trimble Assist iframe.
  *
- * Auth: uses the dashboard Trimble ID *user* access token from SPA login
- * (not the n8n client-credentials app token). Default runtime is Agents API
- * (`VITE_AGENT_RUNTIME=api`) with scope `agents`.
+ * Auth: dashboard Trimble ID *user* access token (not n8n client-credentials).
+ * Login scopes should include agents,models,skills so both runtimes work.
  */
 export default function AssistPanel({
   open,
@@ -122,15 +111,16 @@ export default function AssistPanel({
   initialQuarter,
   onClose,
   onChecklistResult,
-  /** When true, send the checklist prompt once Assist finishes handshake. */
+  /** When true, start the checklist as soon as auth (and iframe, if needed) are ready. */
   autoStart = false,
+  /** Increment from the parent on each Run checklist click to re-trigger auto-start. */
+  autoStartKey = 0,
 }) {
   const {
     getAccessTokenSilently,
     getTokens,
     isAuthenticated,
     loginWithRedirect,
-    user,
   } = useAuth();
   const iframeRef = useRef(null);
   const panelRef = useRef(null);
@@ -155,8 +145,8 @@ export default function AssistPanel({
     () => initialQuarter || currentCalendarQuarter()
   );
   const [theme, setTheme] = useState(resolveTheme);
-  const [status, setStatus] = useState('');
-  const [authBridge, setAuthBridge] = useState('');
+  /** Shown only for failures — no static session / progress banners. */
+  const [panelError, setPanelError] = useState('');
   const [iframeReady, setIframeReady] = useState(false);
   const [embedError, setEmbedError] = useState('');
   const [needsAssistReauth, setNeedsAssistReauth] = useState(false);
@@ -168,9 +158,16 @@ export default function AssistPanel({
   const [dock, setDock] = useState({ host: null, target: null });
   const isPushLayout = useMinWidth(PUSH_LAYOUT_MIN_PX);
   const assist = useMemo(() => getAssistConfig(), []);
-  const useAgentsApi = assist.runtime !== 'assist';
+  const [runtime, setRuntime] = useState(() => assist.runtime);
+  const useAgentsApi = runtime !== 'assist';
   const pageIsHttps =
     typeof window !== 'undefined' && window.location.protocol === 'https:';
+
+  useEffect(() => {
+    if (runtime === 'assist' && open) {
+      setEverOpened(true);
+    }
+  }, [runtime, open]);
 
   useEffect(() => {
     controlRef.current = control;
@@ -182,22 +179,18 @@ export default function AssistPanel({
     latestTokenRef.current = '';
     tokenRejectedRef.current = false;
     setNeedsAssistReauth(false);
-    setStatus(
-      useAgentsApi
-        ? 'Opening Trimble ID so login can mint a user access token with the agents scope…'
-        : 'Opening Trimble ID so the dashboard can mint an Assist-capable access token…'
-    );
+    setPanelError('');
     try {
       // Re-run Authorization Code + PKCE with current tidClient scopes
-      // (VITE_ASSIST_API_SCOPE — agents for API runtime, or models/skills for Assist).
+      // (VITE_ASSIST_API_SCOPE — prefer agents,models,skills for both runtimes).
       await loginWithRedirect();
     } catch (err) {
-      setStatus(
+      setPanelError(
         err?.message ||
           'Could not start Trimble ID sign-in. Use Sign out on the header, then sign in again.'
       );
     }
-  }, [loginWithRedirect, useAgentsApi]);
+  }, [loginWithRedirect]);
 
   // Ignore panelClosed that fires while we are programmatically opening the drawer
   // (Stencil can emit closed on first paint / targetElement attach and instantly shut it).
@@ -304,11 +297,13 @@ export default function AssistPanel({
       targetSheetUrl: isGoogleSheetUrl(targetSheetUrl) ? targetSheetUrl : '',
       summary: String(partial?.summary || '').trim(),
     });
-    setStatus(
-      statusValue === 'success'
-        ? `Checklist finished: Success${partial?.summary ? ` — ${partial.summary}` : ''}`
-        : `Checklist finished: Failed${partial?.summary ? ` — ${partial.summary}` : ''}`
-    );
+    if (statusValue !== 'success') {
+      setPanelError(
+        `Checklist finished: Failed${partial?.summary ? ` — ${partial.summary}` : ''}`
+      );
+    } else {
+      setPanelError('');
+    }
   }, []);
 
   useEffect(() => {
@@ -317,19 +312,19 @@ export default function AssistPanel({
 
   useEffect(() => {
     if (!open || !control) {
-      setStatus('');
+      setPanelError('');
       return;
     }
     if (!checklistLabel(control)) {
-      setStatus('Checklist is missing on this control row.');
+      setPanelError('Checklist is missing on this control row.');
       return;
     }
     const q = initialQuarter || quarter;
     if (!driveLinkForQuarter(control, q)) {
-      setStatus(`${q} Drive link is missing on this control row.`);
+      setPanelError(`${q} Drive link is missing on this control row.`);
       return;
     }
-    setStatus('');
+    setPanelError('');
   }, [open, control, initialQuarter, quarter]);
 
   // Escape is handled by modus-wc-utility-panel itself (it emits panelClosed).
@@ -369,14 +364,14 @@ export default function AssistPanel({
       }
 
       const claims = inspectAccessToken(accessToken);
-      const missing = missingScopesForRuntime(assist.runtime, claims);
+      const missing = missingScopesForRuntime(runtime, claims);
       if (missing.length) {
         latestTokenRef.current = '';
         setNeedsAssistReauth(true);
         const err = new Error(
           useAgentsApi
             ? `Login token is missing scope(s): ${missing.join(', ')}. Sign out and sign in again so VITE_ASSIST_API_SCOPE includes agents (user token, not the app client-credentials token).`
-            : `Dashboard token is missing Assist scope(s): ${missing.join(', ')}. Sign out and sign in again (or use Sign in) so VITE_ASSIST_API_SCOPE=models,skills is on the access token.`
+            : `Dashboard token is missing Assist scope(s): ${missing.join(', ')}. Sign out and sign in again (or use Sign in) so VITE_ASSIST_API_SCOPE includes models,skills.`
         );
         err.code = 'ASSIST_SCOPES_MISSING';
         err.claims = claims;
@@ -392,12 +387,13 @@ export default function AssistPanel({
       getAccessTokenSilently,
       getTokens,
       isAuthenticated,
-      assist.runtime,
+      runtime,
       useAgentsApi,
     ]
   );
 
   // Prefetch dashboard TID access token whenever the panel is used.
+  // Quiet on success — only surface auth failures.
   useEffect(() => {
     if (!open) return undefined;
     let cancelled = false;
@@ -406,40 +402,25 @@ export default function AssistPanel({
       if (!isAuthenticated) {
         latestTokenRef.current = '';
         setNeedsAssistReauth(false);
-        setAuthBridge(
-          'Dashboard is not signed in. Sign in with Trimble ID on the main login screen first.'
-        );
         return;
       }
       try {
-        const accessToken = await resolveAccessToken({ forceRefresh: false });
+        await resolveAccessToken({ forceRefresh: false });
         if (cancelled) return;
-        const claims = inspectAccessToken(accessToken);
-        const who =
-          user?.email || user?.name || user?.id || 'Trimble ID user';
-        const identity = claims?.identityType
-          ? ` identity=${claims.identityType}`
-          : '';
-        setAuthBridge(
-          claims
-            ? `Dashboard user session: ${who}.${identity} Token aud=${claims.aud || '—'}; scope=${claims.scope || '—'}. Runtime=${assist.runtime}.`
-            : `Dashboard user session: ${who}. Access token ready. Runtime=${assist.runtime}.`
-        );
       } catch (err) {
         if (cancelled) return;
         latestTokenRef.current = '';
         if (err?.code === 'ASSIST_SCOPES_MISSING') {
           const claims = err.claims;
-          const missing = missingScopesForRuntime(assist.runtime, claims);
-          setAuthBridge(
+          const missing = missingScopesForRuntime(runtime, claims);
+          setPanelError(
             useAgentsApi
               ? `Signed in, but this user token cannot call Agents API (missing ${missing.join(', ') || 'agents'}). Use Reauthorize below, then sign in again.`
               : `Dashboard is signed in, but this access token cannot unlock Assist (missing ${missing.join(', ') || 'required'} scope). Use Sign in below.`
           );
-          setStatus(err.message);
           return;
         }
-        setAuthBridge(
+        setPanelError(
           err?.message ||
             'Could not read the dashboard Trimble ID access token. Sign out and sign in again.'
         );
@@ -449,16 +430,7 @@ export default function AssistPanel({
     return () => {
       cancelled = true;
     };
-  }, [
-    open,
-    isAuthenticated,
-    resolveAccessToken,
-    user?.email,
-    user?.name,
-    user?.id,
-    assist.runtime,
-    useAgentsApi,
-  ]);
+  }, [open, isAuthenticated, resolveAccessToken, runtime, useAgentsApi]);
 
   // Assist asks the parent for the dashboard access token over postMessage.
   // Do NOT redirect to login from this callback — that aborts the checklist.
@@ -493,17 +465,15 @@ export default function AssistPanel({
         const next = new URL(chatUrl, window.location.href);
         next.searchParams.set('_host', String(Date.now()));
         iframe.src = next.toString();
-        setStatus(
-          `Assist rejected the previous token; refreshed and reloading Assist.${claimHint}`
-        );
+        setPanelError('');
         return 'Refreshed dashboard Trimble ID access token — Assist is reloading.';
       }
-      setStatus(
+      setPanelError(
         `Assist still rejects this dashboard token.${claimHint} Your SPA app must be allowed to request Assist API scopes (models, skills) in Developer Console, and this stage agent must be usable by your account. Use Sign in to re-consent, or open Assist at assist stage in a normal browser tab.`
       );
       return 'Dashboard Trimble ID token was rejected by Assist.';
     } catch {
-      setStatus(
+      setPanelError(
         `Assist rejected the dashboard Trimble ID access token.${claimHint} Use Sign in below so Trimble ID re-issues models+skills, then run the checklist again.`
       );
       return 'Dashboard Trimble ID token was rejected by Assist.';
@@ -614,9 +584,6 @@ export default function AssistPanel({
       setEmbedError(
         `Assist embed at ${chatOrigin} did not connect.${httpHint}`
       );
-      setStatus(
-        'Assist iframe did not connect — the checklist cannot start until the embed loads.'
-      );
     }, 8000);
 
     return () => {
@@ -644,7 +611,7 @@ export default function AssistPanel({
     return subscribeToChatEvents(chatOrigin, (event) => {
       if (event?.type !== 'run:ended') return;
       if (event.payload?.status === 'failed') {
-        setStatus((prev) =>
+        setPanelError((prev) =>
           prev?.startsWith('Checklist finished')
             ? prev
             : 'Assist run ended with an error — check the chat for details.'
@@ -665,20 +632,20 @@ export default function AssistPanel({
   const startAudit = useCallback(async () => {
     if (runGuardRef.current || agentRunning) return;
     if (!control) {
-      setStatus('Select a completed control first.');
+      setPanelError('Select a completed control first.');
       return;
     }
     const payload = buildAuditPayload(control, quarter);
     if (!payload.checklist) {
-      setStatus('Checklist is missing on this control row.');
+      setPanelError('Checklist is missing on this control row.');
       return;
     }
     if (!payload.driveFolderUrl) {
-      setStatus(`${quarter} Drive link is missing on this control row.`);
+      setPanelError(`${quarter} Drive link is missing on this control row.`);
       return;
     }
     if (!assist.configured) {
-      setStatus('Set VITE_ASSIST_AGENT_ID in .env to your Agent Studio UUID.');
+      setPanelError('Set VITE_ASSIST_AGENT_ID in .env to your Agent Studio UUID.');
       return;
     }
 
@@ -688,13 +655,10 @@ export default function AssistPanel({
         quarter,
         autoStart: true,
       });
-      setStatus(
-        'Sign-in required — opening Trimble ID, then the checklist run will resume.'
-      );
       try {
         await loginWithRedirect();
       } catch (err) {
-        setStatus(
+        setPanelError(
           err?.message ||
             'Could not start Trimble ID sign-in. Open the login screen, then run the checklist again.'
         );
@@ -708,7 +672,7 @@ export default function AssistPanel({
         forceRefresh: tokenRejectedRef.current,
       });
     } catch (err) {
-      setStatus(err?.message || 'Auth is not ready.');
+      setPanelError(err?.message || 'Auth is not ready.');
       if (err?.code === 'ASSIST_SCOPES_MISSING') {
         setNeedsAssistReauth(true);
         stashPendingChecklistRun({
@@ -727,9 +691,7 @@ export default function AssistPanel({
       runAbortRef.current = controller;
       setAgentRunning(true);
       setAgentTranscript('');
-      setStatus(
-        `Starting checklist for ${payload.controlId} (${quarter}) with your login user token…`
-      );
+      setPanelError('');
       try {
         const result = await runAgentWithUserToken({
           agentId: assist.agentId,
@@ -748,29 +710,26 @@ export default function AssistPanel({
         const parsed = parseOutputFromText(result.text);
         if (parsed) {
           publishResult({ status: parsed });
-          setStatus(
-            `Checklist finished via Agents API (${parsed}) using your user token.`
-          );
         } else {
-          setStatus(
+          setPanelError(
             'Agent run finished. No CHECKLIST_OUTPUT line found — check the reply below.'
           );
         }
       } catch (err) {
         if (err?.name === 'AbortError') {
-          setStatus('Checklist run cancelled.');
+          setPanelError('');
           return;
         }
         if (err?.code === 'AGENTS_SCOPE_MISSING') {
           setNeedsAssistReauth(true);
         }
         if (err?.code === 'AGENTS_NOT_FOUND') {
-          setStatus(
+          setPanelError(
             `Agent ${assist.agentId} was not found for your user token. Share the agent with your user/org (Viewer) in Agent Studio — this path does not use the app client-credentials token.`
           );
           return;
         }
-        setStatus(err?.message || 'Agent run failed.');
+        setPanelError(err?.message || 'Agent run failed.');
       } finally {
         setAgentRunning(false);
         runGuardRef.current = false;
@@ -781,16 +740,14 @@ export default function AssistPanel({
     const iframe = iframeRef.current;
     if (!iframe?.contentWindow || !chatOrigin || !iframeReady) {
       if (autoStart) pendingAutoStartRef.current = true;
-      setStatus(
+      setPanelError(
         embedError ||
           'Assist iframe is not ready yet. Wait for Trimble Assist to connect, then try again.'
       );
       return;
     }
 
-    setStatus(
-      `Starting checklist for ${payload.controlId} (${quarter}) — resolving Google Sheet inside Drive folder…`
-    );
+    setPanelError('');
     try {
       sendMessage(
         iframe,
@@ -798,11 +755,8 @@ export default function AssistPanel({
         { type: 'text', text: payload.message },
         { behavior: 'send' }
       );
-      setStatus(
-        'Checklist running in Assist. Waiting for Success / Failed result…'
-      );
     } catch (err) {
-      setStatus(err?.message || 'Failed to send checklist message.');
+      setPanelError(err?.message || 'Failed to send checklist message.');
     }
   }, [
     assist.configured,
@@ -823,25 +777,29 @@ export default function AssistPanel({
   ]);
 
   useEffect(() => {
-    if (open && autoStart) {
+    if (open && autoStart && autoStartKey > 0) {
       pendingAutoStartRef.current = true;
     }
     if (!open) {
       pendingAutoStartRef.current = false;
       runAbortRef.current?.abort();
     }
-  }, [open, autoStart, control]);
+  }, [open, autoStart, control, autoStartKey]);
 
   useEffect(() => {
-    if (!open || !pendingAutoStartRef.current) return;
+    if (!open || !autoStart || !pendingAutoStartRef.current) return;
     // Wait for auth + scopes before consuming the auto-start latch.
     if (!isAuthenticated) return;
     if (needsAssistReauth) return;
+    // Agents API can start immediately; Assist iframe waits for handshake.
     if (!useAgentsApi && !iframeReady) return;
     pendingAutoStartRef.current = false;
     void startAudit();
   }, [
     open,
+    autoStart,
+    autoStartKey,
+    control,
     iframeReady,
     startAudit,
     needsAssistReauth,
@@ -853,10 +811,6 @@ export default function AssistPanel({
     ? driveLinkForQuarter(control, quarter)
     : '';
   const checklistName = control ? checklistLabel(control) : '';
-  const knownSheet = control
-    ? resolvedTargetSheetForQuarter(control, quarter)
-    : '';
-  const controlOwner = String(control?.['Control Owner'] || '').trim();
   const canRunChecklist = Boolean(
     control &&
       checklistName &&
@@ -869,9 +823,6 @@ export default function AssistPanel({
   const reauthAriaLabel = useAgentsApi
     ? 'Reauthorize for agent scopes'
     : 'Sign in to Assist';
-  const subtitle = useAgentsApi
-    ? `Calls the Agents API with your dashboard login user token. Opens only this control owner's ${quarter} Drive folder (not a shared/common drive), uses the single Google Sheet inside as the target, and runs your Agent Studio checklist skill.`
-    : `Passes your dashboard Trimble ID access token into Assist. Opens only this control owner's ${quarter} Drive folder (not a shared/common drive), uses the single Google Sheet inside as the target, and runs your Agent Studio checklist skill.`;
   const reauthMessage = useAgentsApi
     ? 'This flow needs your login user Trimble ID token with the agents scope. Sign out and in again, or use Reauthorize above. The n8n app client-credentials token is not used here.'
     : "Assist needs a dashboard Trimble ID token with the models and skills scopes. The Sign in button inside the chat iframe usually can't open a Trimble ID popup in this browser, so use Sign in above instead.";
@@ -925,21 +876,21 @@ export default function AssistPanel({
       </div>
 
       <div slot="body" inert={inert} className="flex h-full min-h-0 min-w-0 flex-col gap-3">
-        <ModusWcTypography
-          hierarchy="p"
-          size="sm"
-          customClass="surface-muted !m-0"
-          label={subtitle}
-        />
-
         <ModusWcSelect
-          label="Checklist quarter"
+          label="Agent runtime"
           size="sm"
-          value={quarter}
-          options={QUARTER_OPTIONS}
+          value={runtime}
+          options={AGENT_RUNTIME_OPTIONS}
+          disabled={agentRunning}
           onInputChange={(e) => {
             const next = readInputString(e);
-            if (next) setQuarter(next);
+            if (next !== 'api' && next !== 'assist') return;
+            if (next === runtime) return;
+            runAbortRef.current?.abort();
+            setAgentTranscript('');
+            setEmbedError('');
+            setPanelError('');
+            setRuntime(next);
           }}
         />
 
@@ -972,16 +923,8 @@ export default function AssistPanel({
           </ModusWcButton>
         </div>
 
-        {/* Alerts mount and unmount inside this plain wrapper, never directly in a Modus slot. */}
+        {/* Errors / reauth only — no static session or progress banners. */}
         <div className="flex flex-col gap-2 empty:hidden">
-          {authBridge ? (
-            <ModusWcAlert
-              variant="info"
-              role="status"
-              contentDisplayMode="expandable"
-              alertDescription={authBridge}
-            />
-          ) : null}
           {needsAssistReauth ? (
             <ModusWcAlert
               variant="warning"
@@ -990,8 +933,12 @@ export default function AssistPanel({
               alertDescription={reauthMessage}
             />
           ) : null}
-          {status ? (
-            <ModusWcAlert variant="info" role="status" alertDescription={status} />
+          {panelError ? (
+            <ModusWcAlert
+              variant="error"
+              role="alert"
+              alertDescription={panelError}
+            />
           ) : null}
           {embedErrorMessage ? (
             <ModusWcAlert
@@ -1003,99 +950,14 @@ export default function AssistPanel({
           ) : null}
         </div>
 
-        <div className={control ? 'surface-hidden' : ''}>
+        {!control ? (
           <ModusWcEmptyState
             variant="compact"
             illustration="selection_plus"
             heading="No control selected"
             subtitle="Choose a ticketed control, then run the checklist."
           />
-        </div>
-
-        <div className={control ? '' : 'surface-hidden'}>
-          <ModusWcCard bordered padding="compact">
-            <div slot="title" className="mb-2 flex w-full min-w-0 items-center gap-2">
-              <ModusWcIcon name="clipboard-check" version="2.0" decorative />
-              <ModusWcTypography
-                hierarchy="h3"
-                size="md"
-                weight="semibold"
-                customClass="!m-0"
-                label="Selected control"
-              />
-            </div>
-            <div className="flex min-w-0 flex-col gap-2">
-              <ContextRow label="Control">
-                <ModusWcTypography
-                  hierarchy="p"
-                  size="sm"
-                  customClass="!m-0"
-                  label={control?.['Control ID'] || '—'}
-                />
-              </ContextRow>
-              <ContextRow label="Owner">
-                <ModusWcTypography
-                  hierarchy="p"
-                  size="sm"
-                  customClass="!m-0"
-                  label={controlOwner || '—'}
-                />
-              </ContextRow>
-              <ContextRow label="Checklist">
-                {checklistName ? (
-                  <ModusWcTypography
-                    hierarchy="p"
-                    size="sm"
-                    customClass="!m-0 break-words"
-                    label={checklistName}
-                  />
-                ) : (
-                  <ModusWcBadge color="warning" size="sm">
-                    <span>Checklist is missing</span>
-                  </ModusWcBadge>
-                )}
-              </ContextRow>
-              <ContextRow
-                label={`${quarter} folder${controlOwner ? ` · ${controlOwner}` : ''}`}
-              >
-                {drivePreview ? (
-                  <a
-                    className="surface-link"
-                    href={drivePreview}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={drivePreview}
-                  >
-                    Open owner Drive
-                  </a>
-                ) : (
-                  <ModusWcBadge color="warning" size="sm">
-                    <span>{`${quarter} Drive link is missing`}</span>
-                  </ModusWcBadge>
-                )}
-              </ContextRow>
-              <ContextRow label={`Target sheet (${quarter})`}>
-                {isGoogleSheetUrl(knownSheet) ? (
-                  <a
-                    className="surface-link"
-                    href={knownSheet}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Open sheet
-                  </a>
-                ) : (
-                  <ModusWcTypography
-                    hierarchy="p"
-                    size="sm"
-                    customClass="surface-muted !m-0"
-                    label={`Resolved from ${controlOwner || 'owner'} ${quarter} Drive folder only`}
-                  />
-                )}
-              </ContextRow>
-            </div>
-          </ModusWcCard>
-        </div>
+        ) : null}
 
         <div className="assist-chat flex min-h-64 min-w-0 flex-1 flex-col">
           {!assist.configured ? (
@@ -1105,29 +967,38 @@ export default function AssistPanel({
               alertTitle="Agent isn't configured"
               alertDescription="Set VITE_ASSIST_AGENT_ID in .env to the UUID of your Agent Studio agent (the one with the checklist skill attached)."
             />
-          ) : useAgentsApi ? (
-            <div role="log" aria-live="polite" className="assist-transcript">
-              {agentTranscript ? (
-                <pre>{agentTranscript}</pre>
-              ) : (
-                <ModusWcTypography
-                  hierarchy="p"
-                  size="sm"
-                  customClass="surface-muted !m-0"
-                  label="Agent replies stream here. The run uses your login user token against the Agents API (VITE_AGENT_RUNTIME=api)."
+          ) : (
+            <>
+              <div
+                role="log"
+                aria-live="polite"
+                className="assist-transcript"
+                hidden={runtime !== 'api'}
+              >
+                {agentTranscript ? (
+                  <pre>{agentTranscript}</pre>
+                ) : (
+                  <ModusWcTypography
+                    hierarchy="p"
+                    size="sm"
+                    customClass="surface-muted !m-0"
+                    label="Agent replies stream here when Agent runtime is Agents API."
+                  />
+                )}
+              </div>
+              {everOpened ? (
+                <iframe
+                  ref={iframeRef}
+                  title="Trimble Assist"
+                  src={chatUrl}
+                  className="assist-chat-frame"
+                  hidden={runtime !== 'assist'}
+                  sandbox={ASSIST_IFRAME_SANDBOX}
+                  allow="clipboard-read; clipboard-write"
                 />
-              )}
-            </div>
-          ) : everOpened ? (
-            <iframe
-              ref={iframeRef}
-              title="Trimble Assist"
-              src={chatUrl}
-              className="assist-chat-frame"
-              sandbox={ASSIST_IFRAME_SANDBOX}
-              allow="clipboard-read; clipboard-write"
-            />
-          ) : null}
+              ) : null}
+            </>
+          )}
         </div>
       </div>
     </ModusWcUtilityPanel>
@@ -1139,20 +1010,4 @@ export default function AssistPanel({
     return open ? panel : null;
   }
   return createPortal(panel, dock.host);
-}
-
-/** Label + value line in the selected-control card. */
-function ContextRow({ label, children }) {
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-      <ModusWcTypography
-        hierarchy="p"
-        size="sm"
-        weight="semibold"
-        customClass="!m-0"
-        label={`${label}:`}
-      />
-      {children}
-    </div>
-  );
 }

@@ -254,11 +254,15 @@ export default function ProcessAnalytics({ items, stats: _stats, ownerStats }) {
               <ModusWcSelect
                 size="sm"
                 bordered
-                label=""
                 aria-label="Sort owners"
                 value={sortBy}
                 options={SORT_OPTIONS}
-                onInputChange={(e) => setSortBy(readInputString(e) || 'open')}
+                onInputChange={(e) => {
+                  const next = readInputString(e);
+                  if (SORT_OPTIONS.some((opt) => opt.value === next)) {
+                    setSortBy(next);
+                  }
+                }}
               />
             </div>
 

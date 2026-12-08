@@ -45,8 +45,8 @@ export function getTidAuthConfig() {
     import.meta.env.VITE_TID_LOGOUT_REDIRECT_URL,
     '/logout-callback'
   );
-  // Merged into SPA login. For Agents API (user token) include `agents`.
-  // Assist iframe also needs models/skills when VITE_AGENT_RUNTIME=assist.
+  // Merged into SPA login. Prefer agents,models,skills so both Agents API
+  // and Assist iframe modes work after one sign-in (panel can switch).
   const scopes = [
     ...parseScopes(import.meta.env.VITE_TID_SCOPES),
     ...parseScopes(import.meta.env.VITE_ASSIST_API_SCOPE),

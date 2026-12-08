@@ -153,6 +153,8 @@ export default function ChecklistView({
   const [filter, setFilter] = useState('all');
   const [auditControl, setAuditControl] = useState(null);
   const [assistOpen, setAssistOpen] = useState(false);
+  /** Bumps on each Run checklist click so AssistPanel re-triggers auto-start. */
+  const [assistRunKey, setAssistRunKey] = useState(0);
 
   const ticketed = useMemo(
     () => items.filter((i) => i.isCompleted),
@@ -195,16 +197,18 @@ export default function ChecklistView({
     });
   }, [enriched, filter, search, quarter]);
 
-  // Open the run drawer for a row. Selecting the row for the detail modal is a separate action.
+  // Open the run drawer and immediately start the checklist for that control.
   const openChecklist = (item) => {
     setAuditControl(item);
     setAssistOpen(true);
+    setAssistRunKey((n) => n + 1);
   };
 
   useEffect(() => {
     if (!focusControl) return;
     setAuditControl(focusControl);
     setAssistOpen(true);
+    setAssistRunKey((n) => n + 1);
     // Clear after open so a re-click of the same control can focus again.
     const t = window.setTimeout(() => onFocusControlHandled?.(), 0);
     return () => window.clearTimeout(t);
@@ -519,6 +523,7 @@ export default function ChecklistView({
         control={auditControl}
         initialQuarter={quarter}
         autoStart
+        autoStartKey={assistRunKey}
         onClose={() => setAssistOpen(false)}
         onChecklistResult={onChecklistResult}
       />

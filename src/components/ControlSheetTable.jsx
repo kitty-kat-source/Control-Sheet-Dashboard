@@ -216,7 +216,7 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    if (showToast) showToast('Exported control sheet matrix to CSV!', 'success');
+    if (showToast) showToast('Downloaded control sheet matrix as CSV.', 'success');
   };
 
   const statusFilters = [
@@ -227,14 +227,28 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
 
   return (
     <ModusWcCard bordered padding="compact">
-      <div slot="title" className="mb-4 flex w-full min-w-0 items-center justify-start gap-2">
-        <ModusWcIcon name="clipboard-check" version="2.0" decorative />
-        <ModusWcTypography
-          hierarchy="h2"
-          size="lg"
-          weight="semibold"
-          label="Control sheet matrix"
-        />
+      <div slot="title" className="mb-4 flex w-full min-w-0 items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <ModusWcIcon name="clipboard-check" version="2.0" decorative />
+          <ModusWcTypography
+            hierarchy="h2"
+            size="lg"
+            weight="semibold"
+            label="Control sheet matrix"
+          />
+        </div>
+        <div className="shrink-0">
+          <ModusWcButton
+            size="xs"
+            color="primary"
+            variant="filled"
+            disabled={isEmpty}
+            onButtonClick={handleExportCSV}
+          >
+            <ModusWcIcon name="download-simple" version="2.0" size="xs" decorative />
+            Download CSV
+          </ModusWcButton>
+        </div>
       </div>
 
       {/* One stable body wrapper: empty state and table are both mounted and toggled with `hidden`. */}
@@ -327,18 +341,6 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
         </div>
       </div>
 
-      <div slot="actions" className="modus-wc-justify-end flex w-full flex-wrap gap-2">
-        <ModusWcButton
-          size="sm"
-          color="tertiary"
-          variant="outlined"
-          disabled={isEmpty}
-          onButtonClick={handleExportCSV}
-        >
-          <ModusWcIcon name="download-simple" version="2.0" size="xs" decorative />
-          Export CSV
-        </ModusWcButton>
-      </div>
     </ModusWcCard>
   );
 }
