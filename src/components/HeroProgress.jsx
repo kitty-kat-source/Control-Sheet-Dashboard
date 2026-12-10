@@ -139,7 +139,7 @@ export default function HeroProgress({ stats, onSelectControl }) {
               <ModusWcTypography
                 hierarchy="h1"
                 size="2xl"
-                weight="semibold"
+                weight="light"
                 customClass="!m-0"
                 label="Control sheet status"
               />

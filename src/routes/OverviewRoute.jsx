@@ -11,7 +11,7 @@ export default function OverviewRoute() {
         <ModusWcTypography
           hierarchy="h1"
           size="2xl"
-          weight="semibold"
+          weight="light"
           label="Overview"
         />
         <ModusWcTypography

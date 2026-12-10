@@ -1,9 +1,10 @@
 /* Floating Assist chat launcher — bottom-right on every tab. */
 
+/* Mirrors trimble.com floating chat control: fixed blue circle, bottom-right. */
 .assist-fab {
   position: fixed;
-  right: 1.25rem;
-  bottom: 1.25rem;
+  right: 1.5rem;
+  bottom: 1.5rem;
   z-index: 1100;
   display: flex;
   align-items: center;

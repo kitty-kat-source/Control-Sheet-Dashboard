@@ -10,7 +10,7 @@ export default function ChecklistRoute() {
         <ModusWcTypography
           hierarchy="h1"
           size="2xl"
-          weight="semibold"
+          weight="light"
           label="Checklist"
         />
         <ModusWcTypography
