@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from 'react';
-import { useAuth } from '@trimble-oss/trimble-id-react';
+import { useAppAuthOptional } from '../../auth/AppAuthContext';
 import { AppShell } from './AppShell.jsx';
 
 const APP_NAME = 'Control sheet dashboard';
@@ -17,11 +17,11 @@ const MY_TRIMBLE_URL =
   import.meta.env.VITE_MY_TRIMBLE_URL || 'https://id.trimble.com';
 
 /**
- * Layout route: wires Trimble ID auth (user card, sign out, My Trimble) into the generic AppShell.
- * Without an auth session (DEV ?uiPreview=1 with no TID client) the user menu stays hidden.
+ * Layout route: wires SPA auth (user card, sign out, My Trimble) into the generic AppShell.
+ * Without an auth session (DEV ?uiPreview=1 with no IdP client) the user menu stays hidden.
  */
 export default function DashboardShell() {
-  const { user, logout, isAuthenticated } = useAuth() ?? {};
+  const { user, logout, isAuthenticated } = useAppAuthOptional() ?? {};
 
   const name = user?.name || user?.preferred_username || user?.email || '';
   const email = user?.email || '';

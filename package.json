@@ -12,6 +12,7 @@
     "smoke": "node scripts/smoke-verify.mjs"
   },
   "dependencies": {
+    "@okta/okta-auth-js": "^7.14.1",
     "@trimble-agentic-external-npm-local/agentic-platform-sdk-iframe-typescript": "2.0.1",
     "@trimble-oss/moduswebcomponents": "1.24.0",
     "@trimble-oss/moduswebcomponents-react": "1.24.0-react19",

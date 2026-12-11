@@ -10,6 +10,8 @@ import {
   ModusWcTypography,
 } from '@trimble-oss/moduswebcomponents-react';
 import { fadeUp } from '../motion/presets';
+import { getAuthProviderLabel } from './authMode';
+import { getOktaAuthConfig } from './oktaConfig';
 import '../styles/surface-helpers.css';
 import '../styles/login.css';
 
@@ -37,8 +39,10 @@ function LoginFrame({ children }) {
   );
 }
 
-/** Shown while Trimble ID resolves the session or finishes the redirect callback. */
-export function AuthStatusScreen({ message = 'Checking your Trimble ID session…' }) {
+/** Shown while the active IdP resolves the session or finishes the redirect callback. */
+export function AuthStatusScreen({
+  message = 'Checking your identity session…',
+}) {
   return (
     <LoginFrame>
       <div role="status" aria-live="polite">
@@ -48,13 +52,28 @@ export function AuthStatusScreen({ message = 'Checking your Trimble ID session�
   );
 }
 
+function providerBlurb(provider) {
+  if (provider === 'okta') {
+    return 'Sign in with Okta (OIDC authorization code + PKCE) to view live control status and owners.';
+  }
+  if (provider === 'tid') {
+    return 'Sign in with Trimble ID (corporate Okta SSO when federated) to view live control status and owners, and to run checklist audits with your user token.';
+  }
+  return 'Configure Trimble ID and/or Okta SPA credentials to sign in.';
+}
+
 export default function LoginScreen({
   onLogin,
   error,
   configured = true,
   missingHint = '',
+  provider = 'tid',
 }) {
   const errorMessage = error ? error.message || String(error) : '';
+  const label = getAuthProviderLabel(provider);
+  const okta = getOktaAuthConfig();
+  const showOktaHint = provider === 'tid' && okta.configured;
+  const showAssistOktaWarning = provider === 'okta';
 
   return (
     <LoginFrame>
@@ -75,7 +94,7 @@ export default function LoginScreen({
           hierarchy="p"
           size="md"
           customClass="surface-muted !m-0"
-          label="Sign in with Trimble ID (corporate Okta SSO when federated) to view live control status and owners, and to run checklist audits with your user token."
+          label={providerBlurb(provider)}
         />
       </div>
 
@@ -84,11 +103,31 @@ export default function LoginScreen({
           <ModusWcAlert
             variant="error"
             role="alert"
-            alertTitle="Trimble ID isn't set up"
+            alertTitle="Sign-in isn't set up"
             alertDescription={
               missingHint ||
-              'Add the VITE_TID_* values to .env, then restart the dev server.'
+              'Add VITE_TID_* and/or VITE_OKTA_* values to .env, then restart the dev server.'
             }
+          />
+        ) : null}
+
+        {showOktaHint ? (
+          <ModusWcAlert
+            variant="success"
+            role="status"
+            alertTitle="Okta federation credentials loaded"
+            alertDescription={`Issuer and client ID are set${
+              okta.domain ? ` (${okta.domain})` : ''
+            }. Sign-in still uses Trimble ID; Okta is the federated IdP when your org has linked them.`}
+          />
+        ) : null}
+
+        {showAssistOktaWarning ? (
+          <ModusWcAlert
+            variant="information"
+            role="status"
+            alertTitle="Assist needs Trimble ID"
+            alertDescription="Okta signs you into this dashboard. Trimble Assist and Agents API still expect a Trimble ID token with agents, models, and skills. Prefer VITE_AUTH_PROVIDER=tid with Okta→Trimble ID federation for checklist runs."
           />
         ) : null}
 
@@ -108,7 +147,7 @@ export default function LoginScreen({
           variant="filled"
           size="sm"
           disabled={!configured}
-          aria-label="Sign in with Trimble ID"
+          aria-label={`Sign in with ${label}`}
           onButtonClick={onLogin}
         >
           <ModusWcIcon name="sign-in" version="2.0" size="xs" decorative />
