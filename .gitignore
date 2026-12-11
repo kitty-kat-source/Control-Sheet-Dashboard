@@ -19,6 +19,9 @@ dist-ssr
 .npmrc
 !.npmrc.example
 
+# Local trusted HTTPS cert for the agent browser (do not commit the key)
+.certs/
+
 # Local live-sync cache (may hold real ITGC rows after webhook sync). Seed from example.
 src/data/workflowData.json
 

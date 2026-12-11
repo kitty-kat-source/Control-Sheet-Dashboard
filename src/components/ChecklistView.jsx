@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ModusWcBadge,
@@ -11,7 +11,6 @@ import {
   ModusWcTextInput,
   ModusWcTypography,
 } from '@trimble-oss/moduswebcomponents-react';
-import AssistPanel from '../assist/AssistPanel';
 import {
   checklistLabel,
   checklistOutputStatus,
@@ -143,16 +142,12 @@ function ReadinessTile({ label, value, tone }) {
 export default function ChecklistView({
   items,
   onSelectControl,
-  focusControl,
-  onFocusControlHandled,
-  onChecklistResult,
+  onRunChecklist,
 }) {
   const reduceMotion = useReducedMotion();
   const [search, setSearch] = useState('');
   const [quarter, setQuarter] = useState(() => currentCalendarQuarter());
   const [filter, setFilter] = useState('all');
-  const [auditControl, setAuditControl] = useState(null);
-  const [assistOpen, setAssistOpen] = useState(false);
 
   const ticketed = useMemo(
     () => items.filter((i) => i.isCompleted),
@@ -195,20 +190,10 @@ export default function ChecklistView({
     });
   }, [enriched, filter, search, quarter]);
 
-  // Open the run drawer for a row. Selecting the row for the detail modal is a separate action.
+  // App-owned AssistPanel opens on any tab and auto-starts the prompt.
   const openChecklist = (item) => {
-    setAuditControl(item);
-    setAssistOpen(true);
+    onRunChecklist?.(item, { quarter });
   };
-
-  useEffect(() => {
-    if (!focusControl) return;
-    setAuditControl(focusControl);
-    setAssistOpen(true);
-    // Clear after open so a re-click of the same control can focus again.
-    const t = window.setTimeout(() => onFocusControlHandled?.(), 0);
-    return () => window.clearTimeout(t);
-  }, [focusControl, onFocusControlHandled]);
 
   const hasFilters = filter !== 'all' || search.trim() !== '';
   const clearFilters = () => {
@@ -366,10 +351,6 @@ export default function ChecklistView({
                   : !readiness.hasDrive
                     ? `${quarter} Drive link missing`
                     : null;
-                const isSelected =
-                  assistOpen &&
-                  auditControl &&
-                  (auditControl.id || auditControl['Control ID']) === id;
 
                 return (
                   <motion.li
@@ -383,9 +364,7 @@ export default function ChecklistView({
                     <ModusWcCard
                       bordered={false}
                       padding="compact"
-                      customClass={`checklist-run checklist-run--${readiness.key}${
-                        isSelected ? ' is-selected' : ''
-                      }`}
+                      customClass={`checklist-run checklist-run--${readiness.key}`}
                     >
                       <div
                         slot="title"
@@ -514,14 +493,6 @@ export default function ChecklistView({
         </div>
       </ModusWcCard>
 
-      <AssistPanel
-        open={assistOpen}
-        control={auditControl}
-        initialQuarter={quarter}
-        autoStart
-        onClose={() => setAssistOpen(false)}
-        onChecklistResult={onChecklistResult}
-      />
     </div>
   );
 }

@@ -43,3 +43,12 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Runtime toggle keeps both surfaces mounted; flex must not defeat [hidden]. */
+.assist-chat .assist-chat-frame[hidden],
+.assist-chat .assist-transcript[hidden] {
+  display: none !important;
+  flex: 0 !important;
+  min-height: 0 !important;
+}
+

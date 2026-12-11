@@ -12,6 +12,7 @@ import {
   ModusWcTextInput,
   ModusWcTypography,
 } from '@trimble-oss/moduswebcomponents-react';
+import { hasChecklistSheet } from '../assist/assistConfig';
 import { readInputString } from '../utils/modusFormEvents';
 import { resolveStatusTone } from '../utils/statusTones';
 
@@ -127,7 +128,12 @@ function CardTitle({ icon, title, trailing }) {
   );
 }
 
-export default function ProcessAnalytics({ items, stats: _stats, ownerStats }) {
+export default function ProcessAnalytics({
+  items,
+  stats: _stats,
+  ownerStats,
+  onRunChecklist,
+}) {
   const [ownerSearch, setOwnerSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [sortBy, setSortBy] = useState('open');
@@ -254,11 +260,15 @@ export default function ProcessAnalytics({ items, stats: _stats, ownerStats }) {
               <ModusWcSelect
                 size="sm"
                 bordered
-                label=""
                 aria-label="Sort owners"
                 value={sortBy}
                 options={SORT_OPTIONS}
-                onInputChange={(e) => setSortBy(readInputString(e) || 'open')}
+                onInputChange={(e) => {
+                  const next = readInputString(e);
+                  if (SORT_OPTIONS.some((opt) => opt.value === next)) {
+                    setSortBy(next);
+                  }
+                }}
               />
             </div>
 
@@ -372,30 +382,53 @@ export default function ProcessAnalytics({ items, stats: _stats, ownerStats }) {
                       />
 
                       <ul className="surface-list m-0 flex flex-col gap-1 p-0">
-                        {owner.controls.map((c) => (
-                          <li
-                            key={c.id}
-                            className="flex min-w-0 items-center justify-between gap-2"
-                          >
-                            <ModusWcTypography
-                              hierarchy="p"
-                              size="sm"
-                              weight="semibold"
-                              customClass="tabular-nums"
-                              label={c['Control ID']}
-                            />
-                            {c.isCompleted ? (
+                        {owner.controls.map((c) => {
+                          const canRun =
+                            c.isCompleted && hasChecklistSheet(c);
+                          return (
+                            <li
+                              key={c.id}
+                              className="flex min-w-0 items-center justify-between gap-2"
+                            >
                               <ModusWcTypography
                                 hierarchy="p"
                                 size="sm"
-                                customClass={MUTED}
-                                label={c['TICKET NUMBER'] || 'Ticketed'}
+                                weight="semibold"
+                                customClass="tabular-nums"
+                                label={c['Control ID']}
                               />
-                            ) : (
-                              <StatusBadge tone="warn" label="Missing ticket" />
-                            )}
-                          </li>
-                        ))}
+                              <div className="flex shrink-0 items-center gap-2">
+                                {c.isCompleted ? (
+                                  <ModusWcTypography
+                                    hierarchy="p"
+                                    size="sm"
+                                    customClass={MUTED}
+                                    label={c['TICKET NUMBER'] || 'Ticketed'}
+                                  />
+                                ) : (
+                                  <StatusBadge tone="warn" label="Missing ticket" />
+                                )}
+                                {canRun ? (
+                                  <ModusWcButton
+                                    variant="filled"
+                                    color="primary"
+                                    size="sm"
+                                    aria-label={`Run Assist checklist for ${c['Control ID']}`}
+                                    onButtonClick={() => onRunChecklist?.(c)}
+                                  >
+                                    <ModusWcIcon
+                                      name="clipboard-check"
+                                      version="2.0"
+                                      size="xs"
+                                      decorative
+                                    />
+                                    <span>Assist</span>
+                                  </ModusWcButton>
+                                ) : null}
+                              </div>
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   </ModusWcCard>

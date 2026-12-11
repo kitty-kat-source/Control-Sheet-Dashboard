@@ -2,7 +2,7 @@
  * Status tones shared by StatusChip (React) and table cell renderers (DOM).
  *
  * Badge colors follow modus-core §5: success = done, warning = at risk / missing,
- * danger = failed, primary = the one active state, default = neutral / not started.
+ * danger = failed or not started, primary = the one active state.
  * Status is always icon + visible label + color (never hue only). Icons are Modus Icons 2.0.
  */
 export const STATUS_TONES = {
@@ -10,8 +10,8 @@ export const STATUS_TONES = {
   warn: { color: 'warning', icon: 'clock', label: 'Missing ticket' },
   bad: { color: 'danger', icon: 'warning-circle', label: 'Failed' },
   info: { color: 'primary', icon: 'info', label: 'In progress' },
-  pending: { color: 'default', icon: 'circle-dashed', label: 'Not started' },
-  idle: { color: 'default', icon: 'circle-dashed', label: 'Not started' },
+  pending: { color: 'danger', icon: 'circle-fill', label: 'Not started' },
+  idle: { color: 'danger', icon: 'circle-fill', label: 'Not started' },
 };
 
 export function resolveStatusTone(tone) {

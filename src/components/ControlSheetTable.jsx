@@ -9,6 +9,7 @@ import {
   ModusWcTextInput,
   ModusWcTypography,
 } from '@trimble-oss/moduswebcomponents-react';
+import { hasChecklistSheet } from '../assist/assistConfig';
 import { readInputString } from '../utils/modusFormEvents';
 import { createStatusBadgeElement } from '../utils/statusTones';
 
@@ -22,7 +23,12 @@ const MUTED = 'text-(--modus-wc-color-base-content-low-contrast)';
 
 const controlId = (item) => String(item.id ?? item['Control ID'] ?? '');
 
-export default function ControlSheetTable({ items, showToast, onSelectControl }) {
+export default function ControlSheetTable({
+  items,
+  showToast,
+  onSelectControl,
+  onRunChecklist,
+}) {
   const searchRef = useRef(null);
 
   const [search, setSearch] = useState('');
@@ -97,6 +103,7 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
         title: item['Control Title'] || '',
         owner: item['Control Owner'] || '',
         ticket: item['TICKET NUMBER'] || '',
+        canRunAssist: Boolean(item.isCompleted && hasChecklistSheet(item)),
       })),
     [filteredItems]
   );
@@ -105,10 +112,12 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
   // onSelectControl always receives the original item.
   const itemsById = useRef(new Map());
   const onSelectRef = useRef(onSelectControl);
+  const onRunRef = useRef(onRunChecklist);
   useEffect(() => {
     itemsById.current = new Map(items.map((item) => [controlId(item), item]));
     onSelectRef.current = onSelectControl;
-  }, [items, onSelectControl]);
+    onRunRef.current = onRunChecklist;
+  }, [items, onSelectControl, onRunChecklist]);
 
   const openControl = useCallback((id) => {
     const item = itemsById.current.get(String(id));
@@ -117,8 +126,13 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
     onSelectRef.current?.(item);
   }, []);
 
-  // Rows aren't keyboard-reachable, so each row gets a named Open button that does what a
-  // row click does.
+  const runAssist = useCallback((id) => {
+    const item = itemsById.current.get(String(id));
+    if (!item) return;
+    onRunRef.current?.(item);
+  }, []);
+
+  // Rows aren't keyboard-reachable, so each row gets named action buttons.
   const columns = useMemo(
     () => [
       {
@@ -147,23 +161,39 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
         id: 'actions',
         header: 'Actions',
         accessor: 'id',
-        width: '7rem',
+        width: '14rem',
         sortable: false,
         cellRenderer: (value, row) => {
-          const button = document.createElement('modus-wc-button');
-          button.color = 'tertiary';
-          button.variant = 'outlined';
-          button.size = 'sm';
-          button.buttonAriaLabel = `Open ${row?.controlId || value}`;
-          button.textContent = 'Open';
-          // Keep the click from also reaching the row (the table would open the control twice).
-          button.addEventListener('click', (e) => e.stopPropagation());
-          button.addEventListener('buttonClick', () => openControl(value));
-          return button;
+          const wrap = document.createElement('div');
+          wrap.className = 'flex flex-wrap items-center gap-2';
+
+          const openBtn = document.createElement('modus-wc-button');
+          openBtn.color = 'tertiary';
+          openBtn.variant = 'outlined';
+          openBtn.size = 'sm';
+          openBtn.buttonAriaLabel = `Open ${row?.controlId || value}`;
+          openBtn.textContent = 'Open';
+          openBtn.addEventListener('click', (e) => e.stopPropagation());
+          openBtn.addEventListener('buttonClick', () => openControl(value));
+          wrap.appendChild(openBtn);
+
+          if (row?.canRunAssist) {
+            const runBtn = document.createElement('modus-wc-button');
+            runBtn.color = 'primary';
+            runBtn.variant = 'filled';
+            runBtn.size = 'sm';
+            runBtn.buttonAriaLabel = `Run Assist checklist for ${row?.controlId || value}`;
+            runBtn.textContent = 'Assist';
+            runBtn.addEventListener('click', (e) => e.stopPropagation());
+            runBtn.addEventListener('buttonClick', () => runAssist(value));
+            wrap.appendChild(runBtn);
+          }
+
+          return wrap;
         },
       },
     ],
-    [openControl]
+    [openControl, runAssist]
   );
 
   const handleRowClick = useCallback(
@@ -216,7 +246,7 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    if (showToast) showToast('Exported control sheet matrix to CSV!', 'success');
+    if (showToast) showToast('Downloaded control sheet matrix as CSV.', 'success');
   };
 
   const statusFilters = [
@@ -227,14 +257,28 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
 
   return (
     <ModusWcCard bordered padding="compact">
-      <div slot="title" className="mb-4 flex w-full min-w-0 items-center justify-start gap-2">
-        <ModusWcIcon name="clipboard-check" version="2.0" decorative />
-        <ModusWcTypography
-          hierarchy="h2"
-          size="lg"
-          weight="semibold"
-          label="Control sheet matrix"
-        />
+      <div slot="title" className="mb-4 flex w-full min-w-0 items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <ModusWcIcon name="clipboard-check" version="2.0" decorative />
+          <ModusWcTypography
+            hierarchy="h2"
+            size="lg"
+            weight="semibold"
+            label="Control sheet matrix"
+          />
+        </div>
+        <div className="shrink-0">
+          <ModusWcButton
+            size="xs"
+            color="primary"
+            variant="filled"
+            disabled={isEmpty}
+            onButtonClick={handleExportCSV}
+          >
+            <ModusWcIcon name="download-simple" version="2.0" size="xs" decorative />
+            Download CSV
+          </ModusWcButton>
+        </div>
       </div>
 
       {/* One stable body wrapper: empty state and table are both mounted and toggled with `hidden`. */}
@@ -327,18 +371,6 @@ export default function ControlSheetTable({ items, showToast, onSelectControl })
         </div>
       </div>
 
-      <div slot="actions" className="modus-wc-justify-end flex w-full flex-wrap gap-2">
-        <ModusWcButton
-          size="sm"
-          color="tertiary"
-          variant="outlined"
-          disabled={isEmpty}
-          onButtonClick={handleExportCSV}
-        >
-          <ModusWcIcon name="download-simple" version="2.0" size="xs" decorative />
-          Export CSV
-        </ModusWcButton>
-      </div>
     </ModusWcCard>
   );
 }

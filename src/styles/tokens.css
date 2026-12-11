@@ -28,8 +28,20 @@
   --type-xl: 1.25rem;
   --type-2xl: 1.5rem;
 
-  /* ---- Deprecated aliases → Modus tokens ---- */
-  --font-main: var(--modus-wc-font-family);
+  /*
+    Typography stack aligned with trimble.com / Dimensions Developer Summit:
+    Open Sans 300 (display), 400 (body), 600–700 (emphasis).
+    Falls back to Modus font token, then system UI.
+  */
+  --font-main: "Open Sans", var(--modus-wc-font-family), system-ui, -apple-system,
+    "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-display: var(--font-main);
+  --type-display-weight: 300;
+  --type-body-weight: 400;
+  --type-emphasis-weight: 600;
+  --type-body-size: 1rem;
+  --type-body-leading: 1.75;
+  --type-display-tracking: 0.01em;
 
   /* Brand */
   --trimble-blue: var(--modus-wc-color-primary);

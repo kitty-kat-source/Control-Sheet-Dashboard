@@ -1,0 +1,57 @@
+/* Floating Assist chat launcher — bottom-right on every tab. */
+
+/* Mirrors trimble.com floating chat control: fixed blue circle, bottom-right. */
+.assist-fab {
+  position: fixed;
+  right: 1.5rem;
+  bottom: 1.5rem;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.assist-fab > * {
+  pointer-events: auto;
+}
+
+.assist-fab-button,
+.assist-fab modus-wc-button.assist-fab-button {
+  width: 3.5rem;
+  height: 3.5rem;
+  min-width: 3.5rem;
+  min-height: 3.5rem;
+  border-radius: 9999px !important;
+  box-shadow:
+    0 4px 14px color-mix(in srgb, var(--modus-wc-color-primary) 35%, transparent),
+    0 2px 6px color-mix(in srgb, var(--modus-wc-color-base-content) 18%, transparent);
+}
+
+.assist-fab-button button,
+.assist-fab modus-wc-button.assist-fab-button button {
+  width: 100%;
+  height: 100%;
+  min-width: 3.5rem;
+  min-height: 3.5rem;
+  border-radius: 9999px !important;
+  padding: 0 !important;
+}
+
+.assist-fab-button i.modus-wc-icon,
+.assist-fab modus-wc-button.assist-fab-button i.modus-wc-icon {
+  font-size: 1.5rem !important;
+  padding: 0 !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .assist-fab-button,
+  .assist-fab modus-wc-button.assist-fab-button {
+    transition: transform 160ms ease, box-shadow 160ms ease;
+  }
+
+  .assist-fab-button:hover,
+  .assist-fab modus-wc-button.assist-fab-button:hover {
+    transform: translateY(-2px) scale(1.03);
+  }
+}

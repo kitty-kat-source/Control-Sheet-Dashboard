@@ -75,7 +75,7 @@ export default function LoginScreen({
           hierarchy="p"
           size="md"
           customClass="surface-muted !m-0"
-          label="Sign in with Trimble ID to view live control status and owners, and to run checklist audits with your user token."
+          label="Sign in with Trimble ID (corporate Okta SSO when federated) to view live control status and owners, and to run checklist audits with your user token."
         />
       </div>
 

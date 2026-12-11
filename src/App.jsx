@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   ModusWcAlert,
@@ -11,6 +11,12 @@ import {
 import HeroProgress from './components/HeroProgress';
 import DetailModal from './components/DetailModal';
 import SurfaceSkeleton from './components/SurfaceSkeleton';
+import AssistFab from './components/AssistFab';
+import AssistPanel from './assist/AssistPanel';
+import {
+  currentCalendarQuarter,
+  hasChecklistSheet,
+} from './assist/assistConfig';
 import { takePendingChecklistRun } from './assist/pendingChecklistRun';
 import { initialWorkflowData } from './data/initialData';
 import { duration, easeBrand, fadeUp } from './motion/presets';
@@ -36,7 +42,6 @@ const TOAST_META = {
  * with `useOutletContext()` (see src/routes/).
  */
 export default function App() {
-  const navigate = useNavigate();
   const location = useLocation();
   // Empty until the n8n production webhook responds (no executions-API bootstrap).
   // DEV ?uiPreview=1 seeds sample rows so UI surfaces can be reviewed offline.
@@ -44,7 +49,13 @@ export default function App() {
     isUiPreview ? initialWorkflowData : []
   );
   const [selectedControl, setSelectedControl] = useState(null);
-  const [checklistFocusControl, setChecklistFocusControl] = useState(null);
+  const [assistOpen, setAssistOpen] = useState(false);
+  const [assistControl, setAssistControl] = useState(null);
+  const [assistQuarter, setAssistQuarter] = useState(() =>
+    currentCalendarQuarter()
+  );
+  /** Bumps on each Run / Assist open so the panel re-triggers auto-start. */
+  const [assistRunKey, setAssistRunKey] = useState(0);
   const [toasts, setToasts] = useState([]);
   const [syncState, setSyncState] = useState(isUiPreview ? 'ready' : 'loading');
   const [lastSyncedAt, setLastSyncedAt] = useState(() =>
@@ -67,21 +78,41 @@ export default function App() {
     }, 3500);
   }, []);
 
+  /**
+   * Open Trimble Assist from any tab. Stays on the current route and auto-starts
+   * the checklist prompt once the iframe (or Agents API) is ready.
+   */
   const handleRunChecklist = useCallback(
-    (control) => {
+    (control, options = {}) => {
       if (!control) return;
-      setChecklistFocusControl(control);
-      navigate({ pathname: '/checklist', search: window.location.search });
+      if (!hasChecklistSheet(control)) {
+        showToast(
+          `${control['Control ID'] || 'Control'} has no checklist on the sheet.`,
+          'warning'
+        );
+        return;
+      }
+      const quarter =
+        options.quarter || currentCalendarQuarter();
+      setAssistQuarter(quarter);
+      setAssistControl(control);
+      setAssistOpen(true);
+      setAssistRunKey((n) => n + 1);
       showToast(
-        `Opening checklist for ${control['Control ID'] || 'control'}…`,
+        `Opening Assist for ${control['Control ID'] || 'control'}…`,
         'info'
       );
     },
-    [navigate, showToast]
+    [showToast]
   );
 
-  const handleChecklistFocusHandled = useCallback(() => {
-    setChecklistFocusControl(null);
+  const handleAssistClose = useCallback(() => {
+    setAssistOpen(false);
+  }, []);
+
+  /** Chat-widget FAB: open Assist on any tab without forcing a checklist auto-run. */
+  const handleAssistFabOpen = useCallback(() => {
+    setAssistOpen(true);
   }, []);
 
   const handleChecklistResult = useCallback(
@@ -263,9 +294,12 @@ export default function App() {
       (row) => String(row.id || row['Control ID'] || '') === pending.controlId
     );
     if (!match) return;
-    setChecklistFocusControl(match);
-    navigate({ pathname: '/checklist', search: window.location.search });
-  }, [items, navigate]);
+    const quarter = pending.quarter || currentCalendarQuarter();
+    setAssistQuarter(quarter);
+    setAssistControl(match);
+    setAssistOpen(true);
+    setAssistRunKey((n) => n + 1);
+  }, [items]);
 
   const { stats, ownerStats } = useMemo(() => {
     const totalControls = items.length;
@@ -407,8 +441,6 @@ export default function App() {
     onSelectControl: setSelectedControl,
     onRunChecklist: handleRunChecklist,
     onSendIncompleteMail: sendIncompleteMail,
-    checklistFocusControl,
-    onChecklistFocusHandled: handleChecklistFocusHandled,
     onChecklistResult: handleChecklistResult,
   };
 
@@ -491,7 +523,23 @@ export default function App() {
       <DetailModal
         control={selectedControl}
         onClose={() => setSelectedControl(null)}
+        onRunChecklist={(control) => {
+          setSelectedControl(null);
+          handleRunChecklist(control);
+        }}
       />
+
+      <AssistPanel
+        open={assistOpen}
+        control={assistControl}
+        initialQuarter={assistQuarter}
+        autoStart={assistRunKey > 0}
+        autoStartKey={assistRunKey}
+        onClose={handleAssistClose}
+        onChecklistResult={handleChecklistResult}
+      />
+
+      <AssistFab open={assistOpen} onOpen={handleAssistFabOpen} />
 
       <ModusWcToast position="bottom-end" delay={3500}>
         {toasts.map((t) => {
