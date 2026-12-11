@@ -74,17 +74,22 @@ function parseOutputFromText(text) {
   return null;
 }
 
-/** Assist embed with skills:true needs both models + skills on the access token. */
+/**
+ * Assist iframe loads the agent from Agents API, then uses models and skills.
+ * All three must be on the user access token or the embed 401s with an
+ * invalid-audience error.
+ */
+const ASSIST_EMBED_SCOPES = ['agents', 'models', 'skills'];
+
+function hasScope(claims, name) {
+  if (!claims?.scopeSet) return false;
+  return [...claims.scopeSet].some(
+    (scope) => scope === name || scope.endsWith(`-${name}`)
+  );
+}
+
 function missingAssistScopes(claims) {
-  if (!claims?.scopeSet) return ['models', 'skills'];
-  const missing = [];
-  if (![...claims.scopeSet].some((s) => s === 'models' || s.endsWith('-models'))) {
-    missing.push('models');
-  }
-  if (![...claims.scopeSet].some((s) => s === 'skills' || s.endsWith('-skills'))) {
-    missing.push('skills');
-  }
-  return missing;
+  return ASSIST_EMBED_SCOPES.filter((name) => !hasScope(claims, name));
 }
 
 function missingScopesForRuntime(runtime, claims) {
@@ -129,7 +134,6 @@ export default function AssistPanel({
   const pendingAutoStartRef = useRef(false);
   const latestTokenRef = useRef('');
   const tokenRejectedRef = useRef(false);
-  const unauthorizedReloadsRef = useRef(0);
   const runAbortRef = useRef(null);
   const runGuardRef = useRef(false);
   const controlRef = useRef(control);
@@ -175,23 +179,6 @@ export default function AssistPanel({
     onResultRef.current = onChecklistResult;
   }, [control, quarter, onChecklistResult]);
 
-  const reauthToAssist = useCallback(async () => {
-    latestTokenRef.current = '';
-    tokenRejectedRef.current = false;
-    setNeedsAssistReauth(false);
-    setPanelError('');
-    try {
-      // Re-run Authorization Code + PKCE with current tidClient scopes
-      // (VITE_ASSIST_API_SCOPE — prefer agents,models,skills for both runtimes).
-      await loginWithRedirect();
-    } catch (err) {
-      setPanelError(
-        err?.message ||
-          'Could not start Trimble ID sign-in. Use Sign out on the header, then sign in again.'
-      );
-    }
-  }, [loginWithRedirect]);
-
   // Ignore panelClosed that fires while we are programmatically opening the drawer
   // (Stencil can emit closed on first paint / targetElement attach and instantly shut it).
   const ignorePanelClosedRef = useRef(false);
@@ -232,7 +219,6 @@ export default function AssistPanel({
         ignorePanelClosedRef.current = false;
       }, 400);
       setEverOpened(true);
-      unauthorizedReloadsRef.current = 0;
       returnFocusRef.current = document.activeElement;
     } else if (wasOpenRef.current) {
       const el = returnFocusRef.current;
@@ -371,7 +357,7 @@ export default function AssistPanel({
         const err = new Error(
           useAgentsApi
             ? `Login token is missing scope(s): ${missing.join(', ')}. Sign out and sign in again so VITE_ASSIST_API_SCOPE includes agents (user token, not the app client-credentials token).`
-            : `Dashboard token is missing Assist scope(s): ${missing.join(', ')}. Sign out and sign in again (or use Sign in) so VITE_ASSIST_API_SCOPE includes models,skills.`
+            : `Dashboard token is missing ${missing.join(', ')}. Use Grant access so Trimble ID can issue a token Assist accepts.`
         );
         err.code = 'ASSIST_SCOPES_MISSING';
         err.claims = claims;
@@ -391,6 +377,63 @@ export default function AssistPanel({
       useAgentsApi,
     ]
   );
+
+  const reauthToAssist = useCallback(async () => {
+    latestTokenRef.current = '';
+    tokenRejectedRef.current = true;
+    setPanelError('');
+
+    // Prefer a silent refresh so an already-signed-in user stays on this page.
+    try {
+      await resolveAccessToken({ forceRefresh: true });
+      setNeedsAssistReauth(false);
+      tokenRejectedRef.current = false;
+      const iframe = iframeRef.current;
+      if (iframe && chatUrl && !useAgentsApi) {
+        readyRef.current = false;
+        setIframeReady(false);
+        const next = new URL(chatUrl, window.location.href);
+        next.searchParams.set('_host', String(Date.now()));
+        iframe.src = next.toString();
+      }
+      return;
+    } catch (err) {
+      if (err?.code !== 'ASSIST_SCOPES_MISSING' && isAuthenticated) {
+        setNeedsAssistReauth(true);
+        setPanelError(
+          err?.message ||
+            'Could not refresh your Trimble ID token. Try again, or use Sign out on the header.'
+        );
+        return;
+      }
+    }
+
+    // Missing Assist scopes need a full consent redirect (leaves this page).
+    setNeedsAssistReauth(true);
+    if (control) {
+      stashPendingChecklistRun({
+        controlId: control.id || control['Control ID'],
+        quarter,
+        autoStart: true,
+      });
+    }
+    try {
+      await loginWithRedirect();
+    } catch (err) {
+      setPanelError(
+        err?.message ||
+          'Could not start Trimble ID sign-in. Use Sign out on the header, then sign in again.'
+      );
+    }
+  }, [
+    loginWithRedirect,
+    resolveAccessToken,
+    chatUrl,
+    useAgentsApi,
+    isAuthenticated,
+    control,
+    quarter,
+  ]);
 
   // Prefetch dashboard TID access token whenever the panel is used.
   // Quiet on success — only surface auth failures.
@@ -415,8 +458,8 @@ export default function AssistPanel({
           const missing = missingScopesForRuntime(runtime, claims);
           setPanelError(
             useAgentsApi
-              ? `Signed in, but this user token cannot call Agents API (missing ${missing.join(', ') || 'agents'}). Use Reauthorize below, then sign in again.`
-              : `Dashboard is signed in, but this access token cannot unlock Assist (missing ${missing.join(', ') || 'required'} scope). Use Sign in below.`
+              ? `Signed in, but this user token cannot call Agents API (missing ${missing.join(', ') || 'agents'}). Use Grant access below.`
+              : `Signed in, but this access token is missing ${missing.join(', ') || 'Assist scopes'}. Use Grant access below.`
           );
           return;
         }
@@ -443,42 +486,37 @@ export default function AssistPanel({
 
   const handleUnauthorized = useCallback(async () => {
     const previous = latestTokenRef.current;
-    const claims = inspectAccessToken(previous);
-    const claimHint = claims
-      ? ` Current token aud=${claims.aud || '—'}; scope=${claims.scope || '—'}.`
-      : '';
     tokenRejectedRef.current = true;
     latestTokenRef.current = '';
     pendingAutoStartRef.current = true;
-    // Always offer parent-side re-auth — Assist's own Sign in UI is unreliable
-    // in embedded browsers, and a rejected token usually means consent/scopes.
-    setNeedsAssistReauth(true);
 
     try {
-      await resolveAccessToken({ forceRefresh: true });
-      // One reload so Chat UI re-requests config + the refreshed access token.
-      const iframe = iframeRef.current;
-      if (iframe && chatUrl && unauthorizedReloadsRef.current < 1) {
-        unauthorizedReloadsRef.current += 1;
-        readyRef.current = false;
-        setIframeReady(false);
-        const next = new URL(chatUrl, window.location.href);
-        next.searchParams.set('_host', String(Date.now()));
-        iframe.src = next.toString();
+      const accessToken = await resolveAccessToken({ forceRefresh: true });
+      // The embed uses this return value as the next Bearer token.
+      // A different token can recover a 401. The same token cannot.
+      if (accessToken && accessToken !== previous) {
+        setNeedsAssistReauth(false);
         setPanelError('');
-        return 'Refreshed dashboard Trimble ID access token — Assist is reloading.';
+        return accessToken;
       }
+      const claims = inspectAccessToken(accessToken || previous);
+      setNeedsAssistReauth(true);
       setPanelError(
-        `Assist still rejects this dashboard token.${claimHint} Your SPA app must be allowed to request Assist API scopes (models, skills) in Developer Console, and this stage agent must be usable by your account. Use Sign in to re-consent, or open Assist at assist stage in a normal browser tab.`
+        `Assist rejected this access token${claims?.scope ? ` (scope: ${claims.scope})` : ''}. Share this stage agent with your account, then use Grant access.`
       );
-      return 'Dashboard Trimble ID token was rejected by Assist.';
-    } catch {
+      return undefined;
+    } catch (err) {
+      setNeedsAssistReauth(true);
+      const missing = missingScopesForRuntime(runtime, err?.claims);
       setPanelError(
-        `Assist rejected the dashboard Trimble ID access token.${claimHint} Use Sign in below so Trimble ID re-issues models+skills, then run the checklist again.`
+        err?.code === 'ASSIST_SCOPES_MISSING'
+          ? `This sign-in is missing ${missing.join(', ') || 'agents, models, skills'}. Use Grant access, then run the checklist again.`
+          : err?.message ||
+              'Assist rejected the dashboard access token. Use Grant access, then run the checklist again.'
       );
-      return 'Dashboard Trimble ID token was rejected by Assist.';
+      return undefined;
     }
-  }, [resolveAccessToken, chatUrl]);
+  }, [resolveAccessToken, runtime]);
 
   useEffect(() => {
     provideTokenRef.current = provideToken;
@@ -819,13 +857,13 @@ export default function AssistPanel({
       (useAgentsApi || iframeReady)
   );
 
-  const reauthLabel = useAgentsApi ? 'Reauthorize' : 'Sign in';
+  const reauthLabel = 'Grant access';
   const reauthAriaLabel = useAgentsApi
-    ? 'Reauthorize for agent scopes'
-    : 'Sign in to Assist';
+    ? 'Grant Agents API access'
+    : 'Grant Assist access';
   const reauthMessage = useAgentsApi
-    ? 'This flow needs your login user Trimble ID token with the agents scope. Sign out and in again, or use Reauthorize above. The n8n app client-credentials token is not used here.'
-    : "Assist needs a dashboard Trimble ID token with the models and skills scopes. The Sign in button inside the chat iframe usually can't open a Trimble ID popup in this browser, so use Sign in above instead.";
+    ? 'This checklist needs your Trimble ID user token with the agents scope. Grant access refreshes that consent. The n8n app token is not used here.'
+    : 'Assist needs agents, models, and skills on your Trimble ID token. Grant access refreshes consent when possible without leaving this page.';
   const embedErrorMessage = embedError
     ? `${embedError}${
         pageIsHttps
@@ -895,18 +933,20 @@ export default function AssistPanel({
         />
 
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <ModusWcButton
-            variant="outlined"
-            color="tertiary"
-            size="sm"
-            aria-label={reauthAriaLabel}
-            onButtonClick={() => {
-              void reauthToAssist();
-            }}
-          >
-            <ModusWcIcon name="user" version="2.0" size="xs" decorative />
-            <span>{reauthLabel}</span>
-          </ModusWcButton>
+          {needsAssistReauth ? (
+            <ModusWcButton
+              variant="outlined"
+              color="tertiary"
+              size="sm"
+              aria-label={reauthAriaLabel}
+              onButtonClick={() => {
+                void reauthToAssist();
+              }}
+            >
+              <ModusWcIcon name="user" version="2.0" size="xs" decorative />
+              <span>{reauthLabel}</span>
+            </ModusWcButton>
+          ) : null}
           <ModusWcButton
             variant="filled"
             color="primary"
@@ -929,7 +969,7 @@ export default function AssistPanel({
             <ModusWcAlert
               variant="warning"
               role="alert"
-              alertTitle="Sign-in needs a new token"
+              alertTitle="Assist needs access"
               alertDescription={reauthMessage}
             />
           ) : null}
