@@ -12,7 +12,6 @@ import {
   ModusWcButton,
   ModusWcEmptyState,
   ModusWcIcon,
-  ModusWcSelect,
   ModusWcTypography,
   ModusWcUtilityPanel,
 } from '@trimble-oss/moduswebcomponents-react';
@@ -27,9 +26,7 @@ import {
   sendMessage,
   subscribeToChatEvents,
 } from '@trimble-agentic-external-npm-local/agentic-platform-sdk-iframe-typescript';
-import { readInputString } from '../utils/modusFormEvents';
 import {
-  AGENT_RUNTIME_OPTIONS,
   REPORT_CHECKLIST_RESULT_TOOL,
   buildAuditPayload,
   checklistLabel,
@@ -41,7 +38,6 @@ import {
 } from './assistConfig';
 import {
   inspectAccessToken,
-  missingAgentsScope,
   runAgentWithUserToken,
 } from './agentApi';
 import { stashPendingChecklistRun } from './pendingChecklistRun';
@@ -92,10 +88,8 @@ function missingAssistScopes(claims) {
   return ASSIST_EMBED_SCOPES.filter((name) => !hasScope(claims, name));
 }
 
-function missingScopesForRuntime(runtime, claims) {
-  return runtime === 'assist'
-    ? missingAssistScopes(claims)
-    : missingAgentsScope(claims);
+function missingScopesForRuntime(_runtime, claims) {
+  return missingAssistScopes(claims);
 }
 
 /**
@@ -108,7 +102,7 @@ const ASSIST_IFRAME_SANDBOX = `${CHAT_UI_IFRAME_SANDBOX_ATTRIBUTES} allow-popups
  * Side panel for checklist runs via Agents API or Trimble Assist iframe.
  *
  * Auth: dashboard Trimble ID *user* access token (not n8n client-credentials).
- * Login scopes should include agents,models,skills so both runtimes work.
+ * Login scopes should include agents,models,skills for the Assist iframe.
  */
 export default function AssistPanel({
   open,
@@ -163,16 +157,17 @@ export default function AssistPanel({
   const [dock, setDock] = useState({ host: null, target: null });
   const isPushLayout = useMinWidth(PUSH_LAYOUT_MIN_PX);
   const assist = useMemo(() => getAssistConfig(), []);
-  const [runtime, setRuntime] = useState(() => assist.runtime);
-  const useAgentsApi = runtime !== 'assist';
+  // Assist iframe only — no Agents API runtime switcher in the panel.
+  const runtime = 'assist';
+  const useAgentsApi = false;
   const pageIsHttps =
     typeof window !== 'undefined' && window.location.protocol === 'https:';
 
   useEffect(() => {
-    if (runtime === 'assist' && open) {
+    if (open) {
       setEverOpened(true);
     }
-  }, [runtime, open]);
+  }, [open]);
 
   useEffect(() => {
     controlRef.current = control;
@@ -923,24 +918,6 @@ export default function AssistPanel({
       </div>
 
       <div slot="body" inert={inert} className="flex h-full min-h-0 min-w-0 flex-col gap-3">
-        <ModusWcSelect
-          label="Agent runtime"
-          size="sm"
-          value={runtime}
-          options={AGENT_RUNTIME_OPTIONS}
-          disabled={agentRunning}
-          onInputChange={(e) => {
-            const next = readInputString(e);
-            if (next !== 'api' && next !== 'assist') return;
-            if (next === runtime) return;
-            runAbortRef.current?.abort();
-            setAgentTranscript('');
-            setEmbedError('');
-            setPanelError('');
-            setRuntime(next);
-          }}
-        />
-
         <div className="flex flex-wrap items-center justify-end gap-2">
           {needsAssistReauth ? (
             <ModusWcButton
@@ -1016,38 +993,16 @@ export default function AssistPanel({
               alertTitle="Agent isn't configured"
               alertDescription="Set VITE_ASSIST_AGENT_ID in .env to the UUID of your Agent Studio agent (the one with the checklist skill attached)."
             />
-          ) : (
-            <>
-              <div
-                role="log"
-                aria-live="polite"
-                className="assist-transcript"
-                hidden={runtime !== 'api'}
-              >
-                {agentTranscript ? (
-                  <pre>{agentTranscript}</pre>
-                ) : (
-                  <ModusWcTypography
-                    hierarchy="p"
-                    size="sm"
-                    customClass="surface-muted !m-0"
-                    label="Agent replies stream here when Agent runtime is Agents API."
-                  />
-                )}
-              </div>
-              {everOpened ? (
-                <iframe
-                  ref={iframeRef}
-                  title="Trimble Assist"
-                  src={chatUrl}
-                  className="assist-chat-frame"
-                  hidden={runtime !== 'assist'}
-                  sandbox={ASSIST_IFRAME_SANDBOX}
-                  allow="clipboard-read; clipboard-write"
-                />
-              ) : null}
-            </>
-          )}
+          ) : everOpened ? (
+            <iframe
+              ref={iframeRef}
+              title="Trimble Assist"
+              src={chatUrl}
+              className="assist-chat-frame"
+              sandbox={ASSIST_IFRAME_SANDBOX}
+              allow="clipboard-read; clipboard-write"
+            />
+          ) : null}
         </div>
       </div>
     </ModusWcUtilityPanel>

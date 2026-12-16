@@ -32,7 +32,7 @@ export function getTidAuthConfig() {
     ...parseScopes(import.meta.env.VITE_ASSIST_API_SCOPE),
   ].filter((scope, index, all) => all.indexOf(scope) === index);
 
-  // Forces TID /oauth/authorize to federate to Okta (e.g. okta_trimble).
+  // Optional: federated IdP on /oauth/authorize (e.g. okta_trimble).
   // Confirm the exact value with Okta / TID admins — Assist still uses the TID token.
   const identityProvider = trim(import.meta.env.VITE_TID_IDENTITY_PROVIDER);
 

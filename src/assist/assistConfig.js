@@ -17,13 +17,8 @@ export function getAssistConfig() {
     environmentRaw === 'prod' || environmentRaw === 'production'
       ? 'prod'
       : 'stage';
-  const runtimeRaw = trim(
-    import.meta.env.VITE_AGENT_RUNTIME || 'assist'
-  ).toLowerCase();
-  // Default only — AssistPanel can switch between both at runtime.
-  // `assist` = Trimble Assist iframe (preferred; waits for embed handshake);
-  // `api` = Agents API (starts immediately on Run checklist).
-  const runtime = runtimeRaw === 'api' ? 'api' : 'assist';
+  // Panel always uses Trimble Assist iframe (no runtime switcher).
+  const runtime = 'assist';
 
   return {
     agentId,
@@ -32,12 +27,6 @@ export function getAssistConfig() {
     configured: Boolean(agentId),
   };
 }
-
-/** Panel picker: Assist iframe first (preferred), then Agents API. */
-export const AGENT_RUNTIME_OPTIONS = [
-  { label: 'Trimble Assist (iframe)', value: 'assist' },
-  { label: 'Agents API', value: 'api' },
-];
 
 /** Calendar quarter → Drive Link Qn column on the control sheet. */
 export function currentCalendarQuarter(date = new Date()) {
