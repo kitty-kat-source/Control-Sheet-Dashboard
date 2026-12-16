@@ -57,7 +57,7 @@ function providerBlurb(provider) {
     return 'Sign in with Okta (OIDC authorization code + PKCE) to view live control status and owners.';
   }
   if (provider === 'tid') {
-    return 'Sign in with Trimble ID (corporate Okta SSO when federated) to view live control status and owners, and to run checklist audits with your user token.';
+    return 'Sign in with Trimble ID (Okta SSO when federated) to view live control status and owners, and to run checklist audits with your user token.';
   }
   return 'Configure Trimble ID and/or Okta SPA credentials to sign in.';
 }
