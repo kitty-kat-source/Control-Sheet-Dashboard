@@ -4,33 +4,13 @@
  * Never put TID_CLIENT_SECRET here — that stays server-only for n8n.
  */
 
-function trim(value) {
-  return String(value || '').trim();
-}
-
-function parseScopes(raw) {
-  return trim(raw)
-    .split(/[,\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-/** Keep path from env/absolute URL, but always use the current origin (port-safe). */
-function resolveAppUrl(configured, fallbackPath) {
-  const origin = window.location.origin;
-  const raw = trim(configured);
-  if (!raw) return `${origin}${fallbackPath}`;
-  try {
-    if (/^https?:\/\//i.test(raw)) {
-      const u = new URL(raw);
-      return `${origin}${u.pathname}${u.search}`;
-    }
-  } catch {
-    /* fall through */
-  }
-  const path = raw.startsWith('/') ? raw : `/${raw}`;
-  return `${origin}${path}`;
-}
+import {
+  isCallbackPath,
+  isLogoutCallbackPath,
+  parseScopes,
+  resolveAppUrl,
+  trim,
+} from './urlHelpers';
 
 export function getTidAuthConfig() {
   const configurationEndpoint = trim(
@@ -52,6 +32,10 @@ export function getTidAuthConfig() {
     ...parseScopes(import.meta.env.VITE_ASSIST_API_SCOPE),
   ].filter((scope, index, all) => all.indexOf(scope) === index);
 
+  // Forces TID /oauth/authorize to federate to Okta (e.g. okta_trimble).
+  // Confirm the exact value with Okta / TID admins — Assist still uses the TID token.
+  const identityProvider = trim(import.meta.env.VITE_TID_IDENTITY_PROVIDER);
+
   const configured = Boolean(
     configurationEndpoint && clientId && scopes.length > 0
   );
@@ -63,15 +47,8 @@ export function getTidAuthConfig() {
     redirectUrl,
     logoutRedirectUrl,
     scopes,
+    identityProvider,
   };
 }
 
-export function isCallbackPath(pathname = window.location.pathname) {
-  return pathname === '/callback' || pathname.endsWith('/callback');
-}
-
-export function isLogoutCallbackPath(pathname = window.location.pathname) {
-  return (
-    pathname === '/logout-callback' || pathname.endsWith('/logout-callback')
-  );
-}
+export { isCallbackPath, isLogoutCallbackPath };

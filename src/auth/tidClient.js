@@ -16,4 +16,13 @@ const tidClient = config.configured
     })
   : null;
 
+// TID React SDK config has no identityProvider field; the underlying
+// AuthorizationCodeGrantTokenProvider supports WithIdentityProvider so the
+// authorize URL includes identity_provider=<value> (e.g. okta_trimble → Okta SSO).
+if (tidClient?.tokenProvider && config.identityProvider) {
+  tidClient.tokenProvider = tidClient.tokenProvider.WithIdentityProvider(
+    config.identityProvider
+  );
+}
+
 export default tidClient;

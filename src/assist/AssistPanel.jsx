@@ -16,7 +16,7 @@ import {
   ModusWcTypography,
   ModusWcUtilityPanel,
 } from '@trimble-oss/moduswebcomponents-react';
-import { useAuth } from '@trimble-oss/trimble-id-react';
+import { useAppAuth } from '../auth/AppAuthContext';
 import {
   CHAT_UI_IFRAME_SANDBOX_ATTRIBUTES,
   ChatUiVariants,
@@ -122,11 +122,12 @@ export default function AssistPanel({
   autoStartKey = 0,
 }) {
   const {
+    provider: authProvider,
     getAccessTokenSilently,
     getTokens,
     isAuthenticated,
     loginWithRedirect,
-  } = useAuth();
+  } = useAppAuth();
   const iframeRef = useRef(null);
   const panelRef = useRef(null);
   const returnFocusRef = useRef(null);
@@ -322,8 +323,15 @@ export default function AssistPanel({
     async ({ forceRefresh = false } = {}) => {
       if (!isAuthenticated) {
         throw new Error(
-          'Sign in with Trimble ID on the dashboard login screen first.'
+          'Sign in on the dashboard login screen first.'
         );
+      }
+      if (authProvider === 'okta') {
+        const err = new Error(
+          'Checklist Assist needs a Trimble ID access token (agents, models, skills). Switch to VITE_AUTH_PROVIDER=tid with Okta→Trimble ID federation, or keep TID as the SPA login provider.'
+        );
+        err.code = 'ASSIST_NEEDS_TID';
+        throw err;
       }
       if (forceRefresh) {
         latestTokenRef.current = '';
@@ -370,6 +378,7 @@ export default function AssistPanel({
       return accessToken;
     },
     [
+      authProvider,
       getAccessTokenSilently,
       getTokens,
       isAuthenticated,
@@ -698,7 +707,7 @@ export default function AssistPanel({
       } catch (err) {
         setPanelError(
           err?.message ||
-            'Could not start Trimble ID sign-in. Open the login screen, then run the checklist again.'
+            'Could not start sign-in. Open the login screen, then run the checklist again.'
         );
       }
       return;
