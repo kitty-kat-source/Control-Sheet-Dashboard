@@ -17,7 +17,7 @@ export default function ChecklistRoute() {
           hierarchy="p"
           size="sm"
           customClass="text-(--modus-wc-color-base-content-low-contrast)"
-          label="Run evidence checks and review assist results."
+          label="Assist stays open on this tab — run evidence checks or prompt by owner and quarter."
         />
       </header>
       <ChecklistView

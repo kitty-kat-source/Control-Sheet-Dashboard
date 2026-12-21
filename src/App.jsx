@@ -54,7 +54,12 @@ export default function App() {
   const [assistQuarter, setAssistQuarter] = useState(() =>
     currentCalendarQuarter()
   );
-  /** Bumps on each Run / Assist open so the panel re-triggers auto-start. */
+  /**
+   * checklist = Run checklist (auto-send audit prompt for that control).
+   * chat = Assist launcher (open iframe only; user types the prompt).
+   */
+  const [assistMode, setAssistMode] = useState('chat');
+  /** Bumps on each Run checklist click so the panel re-triggers auto-start. */
   const [assistRunKey, setAssistRunKey] = useState(0);
   const [toasts, setToasts] = useState([]);
   const [syncState, setSyncState] = useState(isUiPreview ? 'ready' : 'loading');
@@ -79,8 +84,8 @@ export default function App() {
   }, []);
 
   /**
-   * Open Trimble Assist from any tab. Stays on the current route and auto-starts
-   * the checklist prompt once the iframe (or Agents API) is ready.
+   * Run checklist: open Assist and auto-start the audit prompt for that control
+   * (owner / Drive folder / checklist from the sheet row).
    */
   const handleRunChecklist = useCallback(
     (control, options = {}) => {
@@ -94,26 +99,53 @@ export default function App() {
       }
       const quarter =
         options.quarter || currentCalendarQuarter();
+      setAssistMode('checklist');
       setAssistQuarter(quarter);
       setAssistControl(control);
       setAssistOpen(true);
       setAssistRunKey((n) => n + 1);
       showToast(
-        `Opening Assist for ${control['Control ID'] || 'control'}…`,
+        `Starting checklist for ${control['Control ID'] || 'control'}…`,
         'info'
       );
     },
     [showToast]
   );
 
-  const handleAssistClose = useCallback(() => {
-    setAssistOpen(false);
-  }, []);
+  const isChecklistRoute = location.pathname.startsWith('/checklist');
 
-  /** Chat-widget FAB: open Assist on any tab without forcing a checklist auto-run. */
+  /**
+   * Checklist tab: Assist stays open (mandatory). Other tabs: user can dismiss.
+   */
+  const handleAssistClose = useCallback(() => {
+    if (location.pathname.startsWith('/checklist')) return;
+    setAssistOpen(false);
+    setAssistMode('chat');
+    setAssistControl(null);
+  }, [location.pathname]);
+
+  /**
+   * Assist launcher (FAB): open chat only — do not auto-send a checklist prompt.
+   * User types freely in the Assist iframe. (FAB is hidden on the Checklist tab.)
+   */
   const handleAssistFabOpen = useCallback(() => {
+    setAssistMode('chat');
+    setAssistControl(null);
     setAssistOpen(true);
   }, []);
+
+  // Checklist tab only: keep Trimble Assist popped out (iframe visible). Leave other tabs alone.
+  useEffect(() => {
+    if (isChecklistRoute) {
+      setAssistOpen(true);
+      // Free-prompt chat by default when entering the tab; Run checklist still switches mode.
+      setAssistMode((prev) => (prev === 'checklist' ? prev : 'chat'));
+      return;
+    }
+    setAssistOpen(false);
+    setAssistMode('chat');
+    setAssistControl(null);
+  }, [isChecklistRoute]);
 
   const handleChecklistResult = useCallback(
     ({ controlId, status, targetSheetUrl, summary, quarter }) => {
@@ -154,11 +186,28 @@ export default function App() {
         setSuccessPulse(true);
         window.setTimeout(() => setSuccessPulse(false), 520);
       }
+      const summaryText = String(summary || '');
+      const missingSheet =
+        /concern sheet is missing|missing in the specified location|empty|no target|no google sheet|folder is empty|evidence sheets? are missing|restricted|not shared with the assist|critical failure in the audit/i.test(
+          summaryText
+        );
+      const permissionLikely =
+        /restricted|not shared|empty|folder is empty|evidence sheets? are missing/i.test(
+          summaryText
+        );
       showToast(
         status === 'success'
           ? `Checklist Success${summary ? ` — ${summary}` : ''}`
-          : `Checklist Failed${summary ? ` — ${summary}` : ''}`,
-        status === 'success' ? 'success' : 'error'
+          : missingSheet
+            ? permissionLikely
+              ? 'Evidence sheet may be Restricted — share it with the Assist Google account, then run again'
+              : `The concern sheet is missing in the specified location or drive${
+                  summary && !/concern sheet is missing/i.test(summary)
+                    ? ` — ${summary}`
+                    : ''
+                }`
+            : `Checklist Failed${summary ? ` — ${summary}` : ''}`,
+        status === 'success' ? 'success' : missingSheet ? 'info' : 'warning'
       );
     },
     [showToast]
@@ -295,6 +344,7 @@ export default function App() {
     );
     if (!match) return;
     const quarter = pending.quarter || currentCalendarQuarter();
+    setAssistMode('checklist');
     setAssistQuarter(quarter);
     setAssistControl(match);
     setAssistOpen(true);
@@ -396,7 +446,6 @@ export default function App() {
   const showSyncError =
     !isUiPreview && items.length === 0 && syncState === 'error';
   const reduceMotion = useReducedMotion();
-  const isChecklistRoute = location.pathname.startsWith('/checklist');
 
   const sendIncompleteMail = useCallback(
     async (payload) => {
@@ -530,16 +579,22 @@ export default function App() {
       />
 
       <AssistPanel
-        open={assistOpen}
+        open={assistOpen || isChecklistRoute}
+        mandatoryOpen={isChecklistRoute}
+        mode={assistMode}
         control={assistControl}
+        controls={items}
         initialQuarter={assistQuarter}
-        autoStart={assistRunKey > 0}
+        autoStart={assistMode === 'checklist'}
         autoStartKey={assistRunKey}
         onClose={handleAssistClose}
         onChecklistResult={handleChecklistResult}
       />
 
-      <AssistFab open={assistOpen} onOpen={handleAssistFabOpen} />
+      <AssistFab
+        open={assistOpen || isChecklistRoute}
+        onOpen={handleAssistFabOpen}
+      />
 
       <ModusWcToast position="bottom-end" delay={3500}>
         {toasts.map((t) => {

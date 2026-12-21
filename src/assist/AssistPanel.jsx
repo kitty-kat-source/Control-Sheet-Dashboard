@@ -12,7 +12,6 @@ import {
   ModusWcButton,
   ModusWcEmptyState,
   ModusWcIcon,
-  ModusWcSelect,
   ModusWcTypography,
   ModusWcUtilityPanel,
 } from '@trimble-oss/moduswebcomponents-react';
@@ -27,21 +26,32 @@ import {
   sendMessage,
   subscribeToChatEvents,
 } from '@trimble-agentic-external-npm-local/agentic-platform-sdk-iframe-typescript';
-import { readInputString } from '../utils/modusFormEvents';
 import {
-  AGENT_RUNTIME_OPTIONS,
+  CHECKLIST_VS_DRIVE_RULES,
+  DRIVE_LISTING_RULES,
+  DRIVE_PERMISSION_USER_REPLY,
+  EMPTY_DRIVE_OR_MISSING_SHEET_RULES,
+  FREE_PROMPT_MATCHING_INSTRUCTIONS,
+  MISSING_SHEET_USER_REPLY,
+  OWNER_DRIVE_ISOLATION_RULES,
   REPORT_CHECKLIST_RESULT_TOOL,
+  RESOLVE_CONTROL_DRIVE_TOOL,
   buildAuditPayload,
+  buildControlsCatalogIndex,
   checklistLabel,
+  controlBusinessId,
+  controlIdsFromResolveMatches,
+  controlRowId,
   currentCalendarQuarter,
   driveLinkForQuarter,
   getAssistConfig,
   isGoogleSheetUrl,
+  isMissingSheetOutcome,
   normalizeChecklistOutput,
+  resolveControlsForFreePrompt,
 } from './assistConfig';
 import {
   inspectAccessToken,
-  missingAgentsScope,
   runAgentWithUserToken,
 } from './agentApi';
 import { stashPendingChecklistRun } from './pendingChecklistRun';
@@ -92,10 +102,8 @@ function missingAssistScopes(claims) {
   return ASSIST_EMBED_SCOPES.filter((name) => !hasScope(claims, name));
 }
 
-function missingScopesForRuntime(runtime, claims) {
-  return runtime === 'assist'
-    ? missingAssistScopes(claims)
-    : missingAgentsScope(claims);
+function missingScopesForRuntime(_runtime, claims) {
+  return missingAssistScopes(claims);
 }
 
 /**
@@ -108,11 +116,22 @@ const ASSIST_IFRAME_SANDBOX = `${CHAT_UI_IFRAME_SANDBOX_ATTRIBUTES} allow-popups
  * Side panel for checklist runs via Agents API or Trimble Assist iframe.
  *
  * Auth: dashboard Trimble ID *user* access token (not n8n client-credentials).
- * Login scopes should include agents,models,skills so both runtimes work.
+ * Login scopes should include agents,models,skills for the Assist iframe.
  */
 export default function AssistPanel({
   open,
+  /**
+   * When true (Checklist tab only), the panel stays expanded — no dismiss via × / Escape.
+   */
+  mandatoryOpen = false,
+  /**
+   * checklist — auto-run audit for the selected control.
+   * chat — open Assist only; user types the prompt in the iframe.
+   */
+  mode = 'chat',
   control,
+  /** Live control rows — used so free prompts can match owner / sheet names. */
+  controls = [],
   initialQuarter,
   onClose,
   onChecklistResult,
@@ -138,6 +157,7 @@ export default function AssistPanel({
   const runAbortRef = useRef(null);
   const runGuardRef = useRef(false);
   const controlRef = useRef(control);
+  const controlsRef = useRef(controls);
   const quarterRef = useRef(initialQuarter || currentCalendarQuarter());
   const onResultRef = useRef(onChecklistResult);
   const provideTokenRef = useRef(async () => '');
@@ -145,13 +165,17 @@ export default function AssistPanel({
     tools: { runTime: {}, global: {} },
     runContext: { context: [] },
   }));
+  /** Free-prompt: controlIds returned by resolve_control_drive for this run. */
+  const allowedControlIdsRef = useRef(null);
   const handleUnauthorizedRef = useRef(async () => undefined);
   const [quarter, setQuarter] = useState(
     () => initialQuarter || currentCalendarQuarter()
   );
   const [theme, setTheme] = useState(resolveTheme);
-  /** Shown only for failures — no static session / progress banners. */
+  /** Shown for failures / notices — no static session / progress banners. */
   const [panelError, setPanelError] = useState('');
+  /** error | warning | info — missing sheets use info, not error. */
+  const [panelAlertVariant, setPanelAlertVariant] = useState('error');
   const [iframeReady, setIframeReady] = useState(false);
   const [embedError, setEmbedError] = useState('');
   const [needsAssistReauth, setNeedsAssistReauth] = useState(false);
@@ -163,22 +187,26 @@ export default function AssistPanel({
   const [dock, setDock] = useState({ host: null, target: null });
   const isPushLayout = useMinWidth(PUSH_LAYOUT_MIN_PX);
   const assist = useMemo(() => getAssistConfig(), []);
-  const [runtime, setRuntime] = useState(() => assist.runtime);
-  const useAgentsApi = runtime !== 'assist';
+  // Assist iframe only — no Agents API runtime switcher in the panel.
+  const runtime = 'assist';
+  const useAgentsApi = false;
   const pageIsHttps =
     typeof window !== 'undefined' && window.location.protocol === 'https:';
 
-  useEffect(() => {
-    if (runtime === 'assist' && open) {
+  // Mount the iframe in the same frame as open so checklist auto-start
+  // does not need a second click after the panel appears.
+  useLayoutEffect(() => {
+    if (open) {
       setEverOpened(true);
     }
-  }, [runtime, open]);
+  }, [open]);
 
   useEffect(() => {
     controlRef.current = control;
+    controlsRef.current = controls;
     quarterRef.current = quarter;
     onResultRef.current = onChecklistResult;
-  }, [control, quarter, onChecklistResult]);
+  }, [control, controls, quarter, onChecklistResult]);
 
   // Ignore panelClosed that fires while we are programmatically opening the drawer
   // (Stencil can emit closed on first paint / targetElement attach and instantly shut it).
@@ -233,17 +261,18 @@ export default function AssistPanel({
   // Move focus into the panel once it opens. preventScroll: the closed panel sits off-canvas.
   const handlePanelOpened = useCallback(() => {
     ignorePanelClosedRef.current = false;
+    if (mandatoryOpen) return;
     window.setTimeout(() => {
       const closeHost = panelRef.current?.querySelector?.('[data-assist-close]');
       const control = closeHost?.querySelector?.('button') || closeHost;
       control?.focus?.({ preventScroll: true });
     }, 0);
-  }, []);
+  }, [mandatoryOpen]);
 
   const handlePanelClosed = useCallback(() => {
     // Stencil can emit panelClosed while we are opening (first paint / target attach).
     // Keep the drawer open for that grace window; real dismissals clear the flag first.
-    if (ignorePanelClosedRef.current) {
+    if (ignorePanelClosedRef.current || mandatoryOpen) {
       if (panelRef.current) {
         try {
           panelRef.current.expanded = true;
@@ -251,10 +280,23 @@ export default function AssistPanel({
           /* host may not expose expanded yet */
         }
       }
+      // Checklist tab: Assist must stay popped out — ignore dismiss.
       return;
     }
     onClose?.();
-  }, [onClose]);
+  }, [onClose, mandatoryOpen]);
+
+  // Checklist tab: if something collapses the panel, force it open again.
+  useEffect(() => {
+    if (!mandatoryOpen || !open) return;
+    const host = panelRef.current;
+    if (!host) return;
+    try {
+      if (host.expanded === false) host.expanded = true;
+    } catch {
+      /* ignore */
+    }
+  }, [mandatoryOpen, open]);
 
   const environment = assist.environment;
   const chatOrigin = useMemo(
@@ -270,26 +312,74 @@ export default function AssistPanel({
   );
 
   const publishResult = useCallback((partial) => {
-    const current = controlRef.current;
-    if (!current) return;
     const statusValue = normalizeChecklistOutput(partial?.status);
     if (!statusValue) return;
 
+    const fromTool = String(partial?.controlId || '')
+      .replace(/\u200b/g, '')
+      .trim();
+    const selected = controlRef.current;
+    const catalog = Array.isArray(controlsRef.current)
+      ? controlsRef.current
+      : [];
+    const matched =
+      (fromTool &&
+        catalog.find((row) => {
+          const rowId = controlRowId(row);
+          const businessId = controlBusinessId(row);
+          return (
+            rowId === fromTool ||
+            businessId === fromTool ||
+            String(row.id || '') === fromTool ||
+            String(row['Control ID'] || '') === fromTool
+          );
+        })) ||
+      selected ||
+      null;
+    if (!matched) return;
+
+    const controlId = controlRowId(matched) || controlBusinessId(matched);
     const targetSheetUrl = String(partial?.targetSheetUrl || '').trim();
+    const reportedQuarter =
+      String(partial?.quarter || '')
+        .trim()
+        .toUpperCase()
+        .replace(/^([1-4])$/, 'Q$1') || quarterRef.current;
     onResultRef.current?.({
-      controlId: current.id || current['Control ID'],
-      control: current,
-      quarter: quarterRef.current,
+      controlId,
+      control: matched,
+      quarter: reportedQuarter,
       status: statusValue,
       targetSheetUrl: isGoogleSheetUrl(targetSheetUrl) ? targetSheetUrl : '',
       summary: String(partial?.summary || '').trim(),
     });
+    const summary = String(partial?.summary || '').trim();
     if (statusValue !== 'success') {
-      setPanelError(
-        `Checklist finished: Failed${partial?.summary ? ` — ${partial.summary}` : ''}`
-      );
+      if (isMissingSheetOutcome(summary)) {
+        // Soft notice — not a red error. Empty list is often Restricted sharing.
+        const permissionLikely =
+          /restricted|not shared|empty|no google sheet|folder is empty|evidence sheets? are missing/i.test(
+            summary
+          );
+        setPanelAlertVariant('warning');
+        setPanelError(
+          `${permissionLikely ? DRIVE_PERMISSION_USER_REPLY : MISSING_SHEET_USER_REPLY}${
+            controlId
+              ? ` (${controlId}${reportedQuarter ? `, ${reportedQuarter}` : ''})`
+              : ''
+          }`
+        );
+      } else {
+        setPanelAlertVariant('warning');
+        setPanelError(
+          `Checklist finished (${controlId}): Failed${
+            summary ? ` — ${summary}` : ''
+          }`
+        );
+      }
     } else {
       setPanelError('');
+      setPanelAlertVariant('warning');
     }
   }, []);
 
@@ -303,12 +393,14 @@ export default function AssistPanel({
       return;
     }
     if (!checklistLabel(control)) {
-      setPanelError('Checklist is missing on this control row.');
+      setPanelAlertVariant('warning');
+      setPanelError(MISSING_SHEET_USER_REPLY);
       return;
     }
     const q = initialQuarter || quarter;
     if (!driveLinkForQuarter(control, q)) {
-      setPanelError(`${q} Drive link is missing on this control row.`);
+      setPanelAlertVariant('warning');
+      setPanelError(MISSING_SHEET_USER_REPLY);
       return;
     }
     setPanelError('');
@@ -535,29 +627,146 @@ export default function AssistPanel({
   const buildOnBeforeRun = useCallback(() => {
     const current = controlRef.current;
     const q = quarterRef.current;
+    const catalogIndex = buildControlsCatalogIndex(controlsRef.current, q);
+    allowedControlIdsRef.current = current
+      ? controlIdsFromResolveMatches([
+          {
+            controlId: controlRowId(current) || controlBusinessId(current),
+            controlRowId: controlRowId(current),
+            controlBusinessId: controlBusinessId(current),
+          },
+        ])
+      : null;
+
+    const reportTool = {
+      definition: REPORT_CHECKLIST_RESULT_TOOL,
+      callback: async (args) => {
+        const reportedId = String(args?.controlId || '')
+          .replace(/\u200b/g, '')
+          .trim();
+        const allowed = allowedControlIdsRef.current;
+        if (
+          allowed &&
+          allowed.size > 0 &&
+          reportedId &&
+          !allowed.has(reportedId)
+        ) {
+          return JSON.stringify({
+            recorded: false,
+            error: `controlId "${reportedId}" was not returned by resolve_control_drive for this prompt. Call resolve_control_drive with the owner/app from the user message (e.g. ownerQuery "nalla") and only report those controlIds. Do not use Phil Burgess or any other unmatched owner.`,
+          });
+        }
+        publishResult({
+          controlId: args?.controlId,
+          status: args?.status,
+          targetSheetUrl: args?.targetSheetUrl,
+          summary: args?.summary,
+          quarter: args?.auditQuarter,
+        });
+        return JSON.stringify({
+          recorded: true,
+          controlId: reportedId || undefined,
+          auditQuarter: String(args?.auditQuarter || '').trim() || undefined,
+          status: normalizeChecklistOutput(args?.status) || 'unknown',
+        });
+      },
+      timeOutInMs: 15000,
+    };
+
+    const resolveDriveTool = {
+      definition: RESOLVE_CONTROL_DRIVE_TOOL,
+      callback: async (args) => {
+        const result = resolveControlsForFreePrompt(controlsRef.current, {
+          ownerQuery: args?.ownerQuery,
+          applicationQuery: args?.applicationQuery,
+          controlId: args?.controlId,
+          auditQuarter: args?.auditQuarter || q,
+        });
+        allowedControlIdsRef.current = controlIdsFromResolveMatches(
+          result.matches
+        );
+        return JSON.stringify(result);
+      },
+      timeOutInMs: 15000,
+    };
+
+    // Free-prompt chat: index only (no Drive URLs) + resolve_control_drive tool.
     if (!current) {
-      return { tools: { runTime: {}, global: {} }, runContext: { context: [] } };
+      return {
+        tools: {
+          runTime: {
+            resolve_control_drive: resolveDriveTool,
+            report_checklist_result: reportTool,
+          },
+          global: {},
+        },
+        runContext: {
+          context: [
+            {
+              description: 'product',
+              value: 'Control Sheet Dashboard',
+            },
+            {
+              description: 'promptMode',
+              value: 'freeform_owner_or_sheet',
+            },
+            {
+              description: 'matchingInstructions',
+              value: FREE_PROMPT_MATCHING_INSTRUCTIONS,
+            },
+            {
+              description: 'checklistVsDriveRules',
+              value: CHECKLIST_VS_DRIVE_RULES,
+            },
+            {
+              description: 'driveListingRules',
+              value: DRIVE_LISTING_RULES,
+            },
+            {
+              description: 'ownerDriveIsolationRules',
+              value: OWNER_DRIVE_ISOLATION_RULES,
+            },
+            {
+              description: 'defaultCalendarQuarter',
+              value: q,
+            },
+            {
+              description: 'quarterRule',
+              value:
+                'If the user prompt has no Q1–Q4, ask for the quarter only. Then call resolve_control_drive with ownerQuery/applicationQuery + auditQuarter. Open ONLY returned driveFolderUrl values. Never open another owner (e.g. never Phil when user said Nalla). Soft-handle empty/Restricted folders — never a critical run error.',
+            },
+            {
+              description: 'emptyDriveOrMissingSheetRules',
+              value: EMPTY_DRIVE_OR_MISSING_SHEET_RULES,
+            },
+            {
+              description: 'missingSheetUserReply',
+              value: MISSING_SHEET_USER_REPLY,
+            },
+            {
+              description: 'drivePermissionUserReply',
+              value: DRIVE_PERMISSION_USER_REPLY,
+            },
+            {
+              description: 'controlsCatalogIndexJson',
+              value: JSON.stringify(catalogIndex),
+            },
+            {
+              description: 'resolveControlDriveRequired',
+              value:
+                'true — call resolve_control_drive before any Drive access; catalog index has no Drive URLs on purpose',
+            },
+          ],
+        },
+      };
     }
+
+    // Single-control Run checklist: only THIS control's Drive — never the full catalog
+    // (sending every owner's links caused Assist to open Phil's folder for Nalla, etc.).
     const { context } = buildAuditPayload(current, q);
     return {
       tools: {
-        runTime: {
-          report_checklist_result: {
-            definition: REPORT_CHECKLIST_RESULT_TOOL,
-            callback: async (args) => {
-              publishResult({
-                status: args?.status,
-                targetSheetUrl: args?.targetSheetUrl,
-                summary: args?.summary,
-              });
-              return JSON.stringify({
-                recorded: true,
-                status: normalizeChecklistOutput(args?.status) || 'unknown',
-              });
-            },
-            timeOutInMs: 15000,
-          },
-        },
+        runTime: { report_checklist_result: reportTool },
         global: {},
       },
       runContext: { context },
@@ -657,13 +866,6 @@ export default function AssistPanel({
     if (!everOpened || !assist.configured || !chatOrigin) return undefined;
     return subscribeToChatEvents(chatOrigin, (event) => {
       if (event?.type !== 'run:ended') return;
-      if (event.payload?.status === 'failed') {
-        setPanelError((prev) =>
-          prev?.startsWith('Checklist finished')
-            ? prev
-            : 'Assist run ended with an error — check the chat for details.'
-        );
-      }
       const text =
         event.payload?.message ||
         event.payload?.text ||
@@ -672,6 +874,37 @@ export default function AssistPanel({
       const parsed = parseOutputFromText(text);
       if (parsed) {
         publishResult({ status: parsed });
+        return;
+      }
+      if (event.payload?.status === 'failed') {
+        // Missing sheet / soft outcomes are already handled via report_checklist_result.
+        // Also catch agent narratives that still end the Assist run with an error banner.
+        setPanelError((prev) => {
+          if (
+            prev &&
+            (prev.startsWith('Checklist finished') ||
+              isMissingSheetOutcome(prev) ||
+              prev.includes(MISSING_SHEET_USER_REPLY))
+          ) {
+            return prev;
+          }
+          if (isMissingSheetOutcome(text)) {
+            setPanelAlertVariant('warning');
+            return /restricted|not shared|empty|folder is empty|evidence sheets? are missing/i.test(
+              String(text || '')
+            )
+              ? DRIVE_PERMISSION_USER_REPLY
+              : MISSING_SHEET_USER_REPLY;
+          }
+          if (
+            /content filtered|rephrasing your prompt/i.test(String(text || ''))
+          ) {
+            setPanelAlertVariant('warning');
+            return 'Assist could not process that message. Try Run checklist again, or ask in chat with the owner name and quarter.';
+          }
+          setPanelAlertVariant('warning');
+          return 'Assist could not finish this run — check the chat for details.';
+        });
       }
     });
   }, [everOpened, assist.configured, chatOrigin, publishResult, useAgentsApi]);
@@ -684,11 +917,13 @@ export default function AssistPanel({
     }
     const payload = buildAuditPayload(control, quarter);
     if (!payload.checklist) {
-      setPanelError('Checklist is missing on this control row.');
+      setPanelAlertVariant('warning');
+      setPanelError(MISSING_SHEET_USER_REPLY);
       return;
     }
     if (!payload.driveFolderUrl) {
-      setPanelError(`${quarter} Drive link is missing on this control row.`);
+      setPanelAlertVariant('warning');
+      setPanelError(MISSING_SHEET_USER_REPLY);
       return;
     }
     if (!assist.configured) {
@@ -786,10 +1021,16 @@ export default function AssistPanel({
 
     const iframe = iframeRef.current;
     if (!iframe?.contentWindow || !chatOrigin || !iframeReady) {
-      if (autoStart) pendingAutoStartRef.current = true;
+      // Single-click Run checklist: keep the latch and wait for handshake.
+      // Do not surface an error — the auto-start effect will retry.
+      if (autoStart || mode === 'checklist') {
+        pendingAutoStartRef.current = true;
+        return;
+      }
+      setPanelAlertVariant('warning');
       setPanelError(
         embedError ||
-          'Assist iframe is not ready yet. Wait for Trimble Assist to connect, then try again.'
+          'Assist is still connecting. Try again in a moment.'
       );
       return;
     }
@@ -803,6 +1044,10 @@ export default function AssistPanel({
         { behavior: 'send' }
       );
     } catch (err) {
+      if (autoStart || mode === 'checklist') {
+        pendingAutoStartRef.current = true;
+      }
+      setPanelAlertVariant('warning');
       setPanelError(err?.message || 'Failed to send checklist message.');
     }
   }, [
@@ -815,6 +1060,7 @@ export default function AssistPanel({
     iframeReady,
     embedError,
     autoStart,
+    mode,
     resolveAccessToken,
     useAgentsApi,
     publishResult,
@@ -824,47 +1070,37 @@ export default function AssistPanel({
   ]);
 
   useEffect(() => {
-    if (open && autoStart && autoStartKey > 0) {
+    // Only latch auto-start in checklist mode (Run checklist), never for FAB chat open.
+    if (open && mode === 'checklist' && autoStart && autoStartKey > 0) {
       pendingAutoStartRef.current = true;
     }
-    if (!open) {
+    if (!open || mode === 'chat') {
       pendingAutoStartRef.current = false;
-      runAbortRef.current?.abort();
+      if (!open) runAbortRef.current?.abort();
     }
-  }, [open, autoStart, control, autoStartKey]);
+  }, [open, mode, autoStart, control, autoStartKey]);
 
   useEffect(() => {
-    if (!open || !autoStart || !pendingAutoStartRef.current) return;
+    if (!open || mode !== 'checklist' || !autoStart || !pendingAutoStartRef.current)
+      return;
     // Wait for auth + scopes before consuming the auto-start latch.
     if (!isAuthenticated) return;
     if (needsAssistReauth) return;
-    // Agents API can start immediately; Assist iframe waits for handshake.
-    if (!useAgentsApi && !iframeReady) return;
+    // Assist iframe waits for handshake before sendMessage.
+    if (!iframeReady) return;
     pendingAutoStartRef.current = false;
     void startAudit();
   }, [
     open,
+    mode,
     autoStart,
     autoStartKey,
     control,
     iframeReady,
     startAudit,
     needsAssistReauth,
-    useAgentsApi,
     isAuthenticated,
   ]);
-
-  const drivePreview = control
-    ? driveLinkForQuarter(control, quarter)
-    : '';
-  const checklistName = control ? checklistLabel(control) : '';
-  const canRunChecklist = Boolean(
-    control &&
-      checklistName &&
-      drivePreview &&
-      assist.configured &&
-      (useAgentsApi || iframeReady)
-  );
 
   const reauthLabel = 'Grant access';
   const reauthAriaLabel = useAgentsApi
@@ -890,7 +1126,13 @@ export default function AssistPanel({
       pushContent={isPushLayout}
       targetElement={dock.target}
       customClass="assist-utility-panel"
-      aria-label="Run checklist with Trimble agent"
+      aria-label={
+        mode === 'checklist'
+          ? 'Run checklist with Trimble Assist'
+          : mandatoryOpen
+            ? 'Trimble Assist (Checklist tab)'
+            : 'Trimble Assist chat'
+      }
       onPanelOpened={handlePanelOpened}
       onPanelClosed={handlePanelClosed}
     >
@@ -904,45 +1146,33 @@ export default function AssistPanel({
           size="lg"
           weight="semibold"
           customClass="!m-0"
-          label="Run checklist"
+          label={mode === 'checklist' ? 'Run checklist' : 'Trimble Assist'}
         />
-        <ModusWcButton
-          data-assist-close
-          variant="borderless"
-          color="tertiary"
-          shape="square"
-          size="sm"
-          aria-label="Close run checklist panel"
-          onButtonClick={() => {
-            ignorePanelClosedRef.current = false;
-            onClose?.();
-          }}
-        >
-          <ModusWcIcon name="x" version="2.0" size="xs" decorative />
-        </ModusWcButton>
+        {mandatoryOpen ? null : (
+          <ModusWcButton
+            data-assist-close
+            variant="borderless"
+            color="tertiary"
+            shape="square"
+            size="sm"
+            aria-label={
+              mode === 'checklist'
+                ? 'Close run checklist panel'
+                : 'Close Trimble Assist'
+            }
+            onButtonClick={() => {
+              ignorePanelClosedRef.current = false;
+              onClose?.();
+            }}
+          >
+            <ModusWcIcon name="x" version="2.0" size="xs" decorative />
+          </ModusWcButton>
+        )}
       </div>
 
       <div slot="body" inert={inert} className="flex h-full min-h-0 min-w-0 flex-col gap-3">
-        <ModusWcSelect
-          label="Agent runtime"
-          size="sm"
-          value={runtime}
-          options={AGENT_RUNTIME_OPTIONS}
-          disabled={agentRunning}
-          onInputChange={(e) => {
-            const next = readInputString(e);
-            if (next !== 'api' && next !== 'assist') return;
-            if (next === runtime) return;
-            runAbortRef.current?.abort();
-            setAgentTranscript('');
-            setEmbedError('');
-            setPanelError('');
-            setRuntime(next);
-          }}
-        />
-
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {needsAssistReauth ? (
+        {needsAssistReauth ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <ModusWcButton
               variant="outlined"
               color="tertiary"
@@ -955,22 +1185,8 @@ export default function AssistPanel({
               <ModusWcIcon name="user" version="2.0" size="xs" decorative />
               <span>{reauthLabel}</span>
             </ModusWcButton>
-          ) : null}
-          <ModusWcButton
-            variant="filled"
-            color="primary"
-            size="sm"
-            disabled={!canRunChecklist || needsAssistReauth || agentRunning}
-            aria-busy={agentRunning || undefined}
-            onButtonClick={() => {
-              if (runGuardRef.current || agentRunning) return;
-              void startAudit();
-            }}
-          >
-            <ModusWcIcon name="clipboard-check" version="2.0" size="xs" decorative />
-            <span>{agentRunning ? 'Running…' : 'Run checklist'}</span>
-          </ModusWcButton>
-        </div>
+          </div>
+        ) : null}
 
         {/* Errors / reauth only — no static session or progress banners. */}
         <div className="flex flex-col gap-2 empty:hidden">
@@ -984,8 +1200,8 @@ export default function AssistPanel({
           ) : null}
           {panelError ? (
             <ModusWcAlert
-              variant="error"
-              role="alert"
+              variant={panelAlertVariant === 'error' ? 'error' : 'warning'}
+              role="status"
               alertDescription={panelError}
             />
           ) : null}
@@ -999,7 +1215,7 @@ export default function AssistPanel({
           ) : null}
         </div>
 
-        {!control ? (
+        {!control && mode === 'checklist' ? (
           <ModusWcEmptyState
             variant="compact"
             illustration="selection_plus"
@@ -1016,38 +1232,16 @@ export default function AssistPanel({
               alertTitle="Agent isn't configured"
               alertDescription="Set VITE_ASSIST_AGENT_ID in .env to the UUID of your Agent Studio agent (the one with the checklist skill attached)."
             />
-          ) : (
-            <>
-              <div
-                role="log"
-                aria-live="polite"
-                className="assist-transcript"
-                hidden={runtime !== 'api'}
-              >
-                {agentTranscript ? (
-                  <pre>{agentTranscript}</pre>
-                ) : (
-                  <ModusWcTypography
-                    hierarchy="p"
-                    size="sm"
-                    customClass="surface-muted !m-0"
-                    label="Agent replies stream here when Agent runtime is Agents API."
-                  />
-                )}
-              </div>
-              {everOpened ? (
-                <iframe
-                  ref={iframeRef}
-                  title="Trimble Assist"
-                  src={chatUrl}
-                  className="assist-chat-frame"
-                  hidden={runtime !== 'assist'}
-                  sandbox={ASSIST_IFRAME_SANDBOX}
-                  allow="clipboard-read; clipboard-write"
-                />
-              ) : null}
-            </>
-          )}
+          ) : everOpened ? (
+            <iframe
+              ref={iframeRef}
+              title="Trimble Assist"
+              src={chatUrl}
+              className="assist-chat-frame"
+              sandbox={ASSIST_IFRAME_SANDBOX}
+              allow="clipboard-read; clipboard-write"
+            />
+          ) : null}
         </div>
       </div>
     </ModusWcUtilityPanel>

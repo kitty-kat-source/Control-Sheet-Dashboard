@@ -4,11 +4,10 @@ import { AppAuthContext } from './AppAuthContext';
 import { getTidAuthConfig } from './tidConfig';
 
 /**
- * Ensure identity_provider is on the TID authorize URL (belt-and-suspenders with
- * tidClient.tokenProvider.WithIdentityProvider).
+ * Apply optional TID authorize query params (e.g. identity_provider for federation).
  */
-function withIdentityProviderParam(authorizeUrl, identityProvider) {
-  if (!identityProvider || !authorizeUrl) return authorizeUrl;
+function withAuthorizeParams(authorizeUrl, { identityProvider }) {
+  if (!authorizeUrl || !identityProvider) return authorizeUrl;
   try {
     const next = new URL(authorizeUrl);
     if (!next.searchParams.get('identity_provider')) {
@@ -41,7 +40,7 @@ export default function TidAuthBridge({ children }) {
       await tidLoginWithRedirect({
         ...options,
         onRedirect: (url) => {
-          const next = withIdentityProviderParam(url, identityProvider);
+          const next = withAuthorizeParams(url, { identityProvider });
           if (typeof userOnRedirect === 'function') {
             userOnRedirect(next);
             return;
