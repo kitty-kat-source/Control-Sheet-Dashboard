@@ -15,6 +15,11 @@ dist-ssr
 .env.*
 !.env.example
 
+# Azure Functions local settings (secrets)
+api/local.settings.json
+api/node_modules
+
+
 # Trimble Artifactory Identity Token — never commit
 .npmrc
 !.npmrc.example

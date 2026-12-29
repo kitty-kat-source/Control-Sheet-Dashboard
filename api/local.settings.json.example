@@ -1,0 +1,19 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "node",
+    "N8N_HOST": "flows.stage.trimble-ai.com",
+    "N8N_WORKFLOW_ID": "",
+    "N8N_WEBHOOK_HOST": "flows-webhook.stage.trimble-ai.com",
+    "N8N_WEBHOOK_PATH": "/agentic/workflows/v1/webhook/<webhook-id>",
+    "N8N_WEBHOOK_TEST_PATH": "",
+    "N8N_MAIL_WEBHOOK_PATH": "",
+    "N8N_WEBHOOK_HEADER_NAME": "X-Control-Sheet-Token",
+    "N8N_WEBHOOK_HEADER_VALUE": "",
+    "TID_TOKEN_URL": "https://stage.id.trimblecloud.com/oauth/token",
+    "TID_CLIENT_ID": "",
+    "TID_CLIENT_SECRET": "",
+    "TID_SCOPE": "Agentic-N8N-Webhook"
+  }
+}
