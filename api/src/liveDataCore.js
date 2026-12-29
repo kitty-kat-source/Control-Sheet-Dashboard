@@ -123,7 +123,6 @@ function httpsRequest(
         Accept: 'application/json',
         ...headers,
       },
-      rejectUnauthorized: false,
     };
 
     const req = https.request(options, (res) => {
