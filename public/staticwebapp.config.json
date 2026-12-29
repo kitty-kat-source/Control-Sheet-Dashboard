@@ -25,6 +25,11 @@
   },
   "navigationFallback": {
     "rewrite": "/index.html",
-    "exclude": ["/assets/*", "/.auth/*", "/*.{css,js,ico,png,svg,woff,woff2}"]
+    "exclude": [
+      "/assets/*",
+      "/api/*",
+      "/.auth/*",
+      "/*.{css,js,ico,png,svg,woff,woff2}"
+    ]
   }
 }
